@@ -60,6 +60,17 @@ class KokoroTTSProvider(BaseProvider):
         # Write using soundfile (expects numpy array and samplerate)
         sf.write(filepath, full_audio, 24000)
 
-        url = f"http://localhost:8000/static/audio/{filename}"
+        # Cleanup old temporary audio files (older than 10 minutes)
+        import time
+        try:
+            for f in os.listdir("static/audio"):
+                f_path = os.path.join("static/audio", f)
+                if f.startswith("kokoro_") and f.endswith(".wav"):
+                    if time.time() - os.path.getmtime(f_path) > 600:
+                        os.remove(f_path)
+        except Exception as e:
+            logger.warning(f"Failed to cleanup old audio files: {e}")
+
+        url = f"/static/audio/{filename}"
         logger.info(f"Kokoro TTS generated URL: {url} for text: {text[:30]}")
         return url

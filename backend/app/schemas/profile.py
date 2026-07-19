@@ -3,19 +3,19 @@ from pydantic import BaseModel, EmailStr, Field
 
 
 class UserProfileBase(BaseModel):
-    name: str = Field(..., max_length=100, examples=["Yugant"])
-    email: EmailStr = Field(..., examples=["yugant@tara-assistant.ai"])
+    name: str = Field(..., min_length=1, max_length=100, examples=["User"])
+    email: EmailStr = Field(..., examples=["user@local.app"])
     bio: Optional[str] = Field(None, max_length=1000)
-    avatar: Optional[str] = Field("Y", max_length=10)
+    avatar: Optional[str] = Field("U", max_length=10, pattern="^[A-Za-z0-9]$")
 
     # Phase 5: Enriched profile fields
-    preferred_language: Optional[str] = Field("Hinglish", max_length=50)
-    coding_languages: Optional[str] = Field("", description="Comma-separated list")
-    current_projects: Optional[str] = Field("", description="Comma-separated list")
+    preferred_language: Optional[str] = Field("English", max_length=50)
+    coding_languages: Optional[str] = Field("", max_length=200, description="Comma-separated list")
+    current_projects: Optional[str] = Field("", max_length=200, description="Comma-separated list")
     location: Optional[str] = Field(None, max_length=200)
-    interests: Optional[str] = Field("", description="Comma-separated list")
-    goals: Optional[str] = Field("", description="Comma-separated list")
-    frequently_used_apps: Optional[str] = Field("", description="Comma-separated list")
+    interests: Optional[str] = Field("", max_length=200, description="Comma-separated list")
+    goals: Optional[str] = Field("", max_length=200, description="Comma-separated list")
+    frequently_used_apps: Optional[str] = Field("", max_length=200, description="Comma-separated list")
 
 
 class UserProfileCreate(UserProfileBase):
@@ -23,10 +23,10 @@ class UserProfileCreate(UserProfileBase):
 
 
 class UserProfileUpdate(BaseModel):
-    name: Optional[str] = Field(None, max_length=100)
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
     email: Optional[EmailStr] = None
     bio: Optional[str] = Field(None, max_length=1000)
-    avatar: Optional[str] = Field(None, max_length=10)
+    avatar: Optional[str] = Field(None, max_length=10, pattern="^[A-Za-z0-9]$")
     preferred_language: Optional[str] = Field(None, max_length=50)
     coding_languages: Optional[str] = None
     current_projects: Optional[str] = None

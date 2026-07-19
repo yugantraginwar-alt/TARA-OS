@@ -12,24 +12,20 @@ class ProfileService:
         if not profile:
             logger.warning("No user profile found in database. Initializing defaults.")
             profile_data = {
-                "name": "Yugant",
-                "email": "yugant@tara-assistant.ai",
+                "name": "User",
+                "email": "user@local.app",
                 "bio": (
-                    "My name is Yugant. I enjoy building real AI systems and software from scratch. "
-                    "I like solving difficult technical problems and creating products that have real-world impact.\n\n"
-                    "When I become stressed, frustrated, or confused, don't only answer technically. "
-                    "Understand the situation first, encourage me naturally, then help me solve the problem step by step.\n\n"
-                    "Celebrate genuine achievements, keep me accountable to my long-term goals, and help me stay disciplined.\n\n"
-                    "Treat me like a trusted teammate—not like a generic chatbot."
+                    "I am the default user of TARA AI. "
+                    "Please update this profile in the settings to personalize the AI experience."
                 ),
-                "avatar": "Y",
-                "preferred_language": "Hinglish",
-                "coding_languages": "Python, TypeScript, JavaScript, C, C++, SQL, HTML, CSS",
-                "current_projects": "TARA AI Assistant, AI Operating System, SaaS Development",
-                "location": "Nagpur, Maharashtra, India",
-                "interests": "Artificial Intelligence, Cyber Security, Software Development, Entrepreneurship, Cinematography, Video Editing",
-                "goals": "Build a production-ready AI operating system, launch a successful SaaS business, become an AI engineer, create impactful products.",
-                "frequently_used_apps": "VS Code, Chrome, GitHub, Ollama, Docker, Postman, Figma"
+                "avatar": "U",
+                "preferred_language": "English",
+                "coding_languages": "",
+                "current_projects": "",
+                "location": "",
+                "interests": "",
+                "goals": "",
+                "frequently_used_apps": ""
             }
             profile = profile_repo.create(db, obj_in_data=profile_data)
         return profile

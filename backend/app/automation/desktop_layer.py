@@ -13,8 +13,8 @@ class DesktopLayer:
         """Launch a desktop application by name or path."""
         logger.info(f"[DESKTOP ACTION] Opening application: '{app_name}'")
         try:
-            # We can use start command on Windows
-            os.system(f'start "" "{app_name}"')
+            # Use subprocess to avoid shell injection
+            subprocess.run(["cmd", "/c", "start", "", app_name], shell=False, check=True)
             return True
         except Exception as e:
             logger.error(f"Failed to open application '{app_name}': {e}")

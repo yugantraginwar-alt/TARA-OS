@@ -97,8 +97,9 @@ export default function PluginsPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0 select-none">
         <div>
-          <h1 className="text-3xl font-bold font-display tracking-tight bg-gradient-to-r from-text-primary to-accent bg-clip-text text-transparent">
+          <h1 className="text-3xl font-bold font-display tracking-tight bg-gradient-to-r from-text-primary to-accent bg-clip-text text-transparent flex items-center gap-3">
             Advanced AI platform
+            <span className="text-[10px] bg-amber-500/10 text-amber-500 border border-amber-500/20 px-2 py-0.5 rounded-full uppercase tracking-widest font-bold">Experimental / Preview</span>
           </h1>
           <p className="text-sm text-text-secondary mt-1">
             Fine-tune TARA&apos;s modular plugins, knowledge graphs, and multi-agent coordination runtimes.

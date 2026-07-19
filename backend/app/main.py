@@ -55,11 +55,39 @@ app = FastAPI(
 # 4. CORS Telemetry Middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict to frontend origins
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from collections import defaultdict
+from fastapi.responses import JSONResponse
+
+# Simple in-memory rate limiting dictionary
+rate_limit_cache = defaultdict(list)
+RATE_LIMIT_MAX = 200  # requests per minute
+RATE_LIMIT_WINDOW = 60  # seconds
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    # 1. Rate Limiting
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    rate_limit_cache[client_ip] = [t for t in rate_limit_cache[client_ip] if now - t < RATE_LIMIT_WINDOW]
+    
+    if len(rate_limit_cache[client_ip]) >= RATE_LIMIT_MAX:
+        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+    rate_limit_cache[client_ip].append(now)
+
+    # 2. API Token Authentication
+    # Allow OPTIONS for CORS preflight, and skip auth for health checks and websockets
+    if request.method != "OPTIONS" and not (request.url.path.startswith("/health") or request.url.path.startswith("/ws")):
+        token = request.headers.get("X-TARA-TOKEN")
+        if not token or token != settings.API_TOKEN:
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized: Invalid or missing API token"})
+            
+    return await call_next(request)
 
 # 5. Global Request Logging Middleware
 @app.middleware("http")

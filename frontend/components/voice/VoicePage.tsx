@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Mic, MicOff, Volume2, VolumeX, Square, Sparkles, Clock } from 'lucide-react';
 
 // Backend API base URL
-const API_BASE = 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 export default function VoicePage() {
 
@@ -236,10 +236,11 @@ export default function VoicePage() {
 
       // Play synthesized audio if speaker is on
       if (speakerOnRef.current && data.audio_url) {
+        const fullAudioUrl = data.audio_url.startsWith('http') ? data.audio_url : `${API_BASE}${data.audio_url}`;
 
         setAiState('speaking');
         if (audioRef.current) {
-          audioRef.current.src = data.audio_url;
+          audioRef.current.src = fullAudioUrl;
           audioRef.current.play()
             .then(() => {
 
@@ -252,7 +253,7 @@ export default function VoicePage() {
             setAiState('completed');
           };
         } else {
-          const audio = new Audio(data.audio_url);
+          const audio = new Audio(fullAudioUrl);
           audio.play().catch(e => console.error('Fallback audio play failed:', e));
           audio.onended = () => setAiState('completed');
         }

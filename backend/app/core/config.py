@@ -11,6 +11,10 @@ class Settings:
     DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     
+    # Security Settings
+    API_TOKEN: str = os.getenv("API_TOKEN", "tara-local-dev-token")
+    CORS_ORIGINS: list = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    
     # Database Setup
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./tara.db")
     

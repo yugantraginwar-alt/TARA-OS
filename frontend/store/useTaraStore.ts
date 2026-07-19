@@ -140,7 +140,7 @@ interface TaraState {
 
 
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 let streamIntervalId: NodeJS.Timeout | null = null;
 let stateTimeout1: NodeJS.Timeout | null = null;
@@ -215,9 +215,6 @@ export const useTaraStore = create<TaraState>((set, get) => ({
   // Hydrate Store from SQLite Database
   hydrateStore: async () => {
     try {
-      // 0. Models
-      get().fetchModels();
-
       // 1. Profile
       const profRes = await fetch(`${API_BASE}/profile`);
       const profile = profRes.ok ? await profRes.json() : get().profile;

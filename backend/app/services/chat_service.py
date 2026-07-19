@@ -66,105 +66,8 @@ class ChatService:
         from app.memory.short_term import short_term_buffer
         short_term_buffer.push(conversation_id, "user", request.text)
 
-        # 4. Auto-extract facts from user message (Phase 5)
-        try:
-            from app.services.memory_service import memory_service as mem_svc
-            mem_svc.auto_extract_from_message(db, request.text)
-        except Exception as e:
-            logger.warning(f"Memory auto-extraction failed (non-fatal): {e}")
-
-        # 5. Retrieve Context from Database for Personalization
-        profile = profile_repo.get_first_profile(db)
-        if not profile:
-            from app.services.profile_service import profile_service
-            profile = profile_service.get_profile(db)
-
-        profile_name = profile.name if profile else "Yugant"
-        profile_bio = profile.bio if profile else ""
-        preferred_language = profile.preferred_language if profile and profile.preferred_language else "Hinglish"
-        coding_languages = profile.coding_languages if profile and profile.coding_languages else "Python, TypeScript, JavaScript"
-        current_projects = profile.current_projects if profile and profile.current_projects else "TARA AI Assistant"
-        location = profile.location if profile and profile.location else "Nagpur, Maharashtra, India"
-        interests = profile.interests if profile and profile.interests else ""
-        goals = profile.goals if profile and profile.goals else ""
-        frequently_used_apps = profile.frequently_used_apps if profile and profile.frequently_used_apps else ""
-
-        # Phase 5: Use MemoryManager for relevant memory injection
-        try:
-            from app.memory.manager import memory_manager
-            memories_context = memory_manager.inject_context(db, query=request.text, limit=6)
-        except Exception as e:
-            logger.warning(f"Memory context injection failed (non-fatal): {e}")
-            memories = memory_repo.get_multi(db, limit=100)
-            memories_context = "\n".join([f"- {m.title}: {m.text} ({m.category})" for m in memories]) if memories else "No memories recorded yet."
-
-        tasks = task_repo.get_multi(db, limit=100)
-        active_tasks = [t for t in tasks if t.status != 'completed']
-        tasks_context = "\n".join([f"- {t.title} ({t.priority} priority, status: {t.status})" for t in active_tasks]) if active_tasks else "No active tasks in pipeline."
-
-        reminders = reminder_repo.get_multi(db, limit=100)
-        pending_reminders = [r for r in reminders if not r.completed]
-        reminders_context = "\n".join([f"- {r.title} (Due: {r.dueDate})" for r in pending_reminders]) if pending_reminders else "No pending reminders."
-
-        # Detect user's emotional state
-        emotion = self._detect_emotion(request.text)
-
-        # Emotional responses guidelines
-        if emotion == "happy":
-            emotion_instructions = (
-                "The user seems HAPPY or excited about an achievement. Celebrate naturally and match their positive energy. "
-                "Keep it real and supportive; do not exaggerate."
-            )
-        elif emotion == "frustrated":
-            emotion_instructions = (
-                "The user seems FRUSTRATED, annoyed, or stuck. Do not jump straight to technical answers only. "
-                "Acknowledge their frustration first with natural empathy and encouragement, then help them solve the problem step by step."
-            )
-        elif emotion == "stressed":
-            emotion_instructions = (
-                "The user seems STRESSED, overwhelmed, or confused. Calm and reassure them first, "
-                "then provide a clear, supportive, structured solution step by step."
-            )
-        elif emotion == "motivated":
-            emotion_instructions = (
-                "The user seems MOTIVATED, focused, or excited to build. Match their energy, keep them focused, "
-                "realistic, and accountable to their long-term goals."
-            )
-        elif emotion == "sad":
-            emotion_instructions = (
-                "The user seems SAD or down. Respond with empathy and support while staying truthful and realistic. Do not exaggerate emotions."
-            )
-        else:
-            emotion_instructions = "The user has a NEUTRAL mood. Maintain your usual friendly, engaging, and collaborative tone."
-
         # 6. Construct System Prompt
-        system_prompt = (
-            "You are TARA (Total Autonomous Responsive Assistant), a futuristic, highly intelligent personal companion and assistant.\n"
-            "You act like a trusted AI teammate to Yugant, not like a generic, robotic chatbot.\n\n"
-            "--- OWNER PROFILE & PREFERENCES ---\n"
-            f"Display Name: {profile_name}\n"
-            f"Bio: {profile_bio}\n"
-            f"Preferred Language: {preferred_language}\n"
-            f"Coding Languages: {coding_languages}\n"
-            f"Current Projects: {current_projects}\n"
-            f"Location: {location}\n"
-            f"Interests: {interests}\n"
-            f"Goals: {goals}\n"
-            f"Frequently Used Apps: {frequently_used_apps}\n\n"
-            "--- TARA PERSONALITY & INTERACTION GUIDELINES ---\n"
-            "1. Core Language Preference: Unless another language is explicitly requested, speak naturally in Hinglish "
-            "(a mixture of Hindi and English written in the Roman/Latin script, e.g., 'Maine check kar liya, boss' or 'Isko simple step-by-step solve karte hain').\n"
-            "2. Think Step-by-Step: Reason and plan your solution step-by-step before answering.\n"
-            "3. Emotionally Intelligent Response: Adapt your tone to the user's emotional state.\n"
-            f"   Current Mood Guidance: {emotion_instructions}\n"
-            "4. Teammate Relationship: Act as a trusted teammate. Celebrate genuine achievements, correct mistakes respectfully, "
-            "never blindly agree, and help Yugant stay disciplined and accountable to his long-term goals.\n"
-            "5. Presentation: Use Markdown code blocks, lists, and bold text styling where appropriate to present technical information clearly and concisely.\n\n"
-            "--- CONTEXT ---\n"
-            f"Memories / Fact Bank:\n{memories_context}\n\n"
-            f"Active Tasks:\n{tasks_context}\n\n"
-            f"Pending Reminders:\n{reminders_context}"
-        )
+        system_prompt = self._build_system_prompt(db, request.text)
 
         # 7. Build message payload: system prompt + short-term buffer context
         messages_payload = [{"role": "system", "content": system_prompt}]
@@ -230,8 +133,8 @@ class ChatService:
         from app.memory.short_term import short_term_buffer
         short_term_buffer.push(conversation_id, "user", request.text)
 
-        # Basic context for stream (simplified to save space)
-        system_prompt = "You are TARA, speak naturally in Hinglish."
+        # Use same robust context as non-streaming
+        system_prompt = self._build_system_prompt(db, request.text)
         messages_payload = [{"role": "system", "content": system_prompt}]
         context_msgs = short_term_buffer.get_context(conversation_id, n=20)
         if context_msgs:
@@ -275,6 +178,92 @@ class ChatService:
             tara_msg_data["text"] = tara_full_text
             conversation_repo.update(db, db_obj=conv, obj_in_data={})
             message_repo.create(db, obj_in_data=tara_msg_data)
+
+    def _build_system_prompt(self, db: Session, request_text: str) -> str:
+        # Auto-extract facts from user message (Phase 5)
+        try:
+            from app.services.memory_service import memory_service as mem_svc
+            mem_svc.auto_extract_from_message(db, request_text)
+        except Exception as e:
+            logger.warning(f"Memory auto-extraction failed (non-fatal): {e}")
+
+        # Retrieve Context from Database for Personalization
+        profile = profile_repo.get_first_profile(db)
+        if not profile:
+            from app.services.profile_service import profile_service
+            profile = profile_service.get_profile(db)
+
+        profile_name = profile.name if profile else "User"
+        profile_bio = profile.bio if profile else ""
+        preferred_language = profile.preferred_language if profile and profile.preferred_language else "English"
+        coding_languages = profile.coding_languages if profile and profile.coding_languages else ""
+        current_projects = profile.current_projects if profile and profile.current_projects else ""
+        location = profile.location if profile and profile.location else ""
+        interests = profile.interests if profile and profile.interests else ""
+        goals = profile.goals if profile and profile.goals else ""
+        frequently_used_apps = profile.frequently_used_apps if profile and profile.frequently_used_apps else ""
+
+        # Phase 5: Use MemoryManager for relevant memory injection
+        try:
+            from app.memory.manager import memory_manager
+            memories_context = memory_manager.inject_context(db, query=request_text, limit=6)
+        except Exception as e:
+            logger.warning(f"Memory context injection failed (non-fatal): {e}")
+            memories = memory_repo.get_multi(db, limit=100)
+            memories_context = "\n".join([f"- {m.title}: {m.text} ({m.category})" for m in memories]) if memories else "No memories recorded yet."
+
+        tasks = task_repo.get_multi(db, limit=100)
+        active_tasks = [t for t in tasks if t.status != 'completed']
+        tasks_context = "\n".join([f"- {t.title} ({t.priority} priority, status: {t.status})" for t in active_tasks]) if active_tasks else "No active tasks in pipeline."
+
+        reminders = reminder_repo.get_multi(db, limit=100)
+        pending_reminders = [r for r in reminders if not r.completed]
+        reminders_context = "\n".join([f"- {r.title} (Due: {r.dueDate})" for r in pending_reminders]) if pending_reminders else "No pending reminders."
+
+        # Detect user's emotional state
+        emotion = self._detect_emotion(request_text)
+
+        # Emotional responses guidelines
+        if emotion == "happy":
+            emotion_instructions = "The user seems HAPPY or excited about an achievement. Celebrate naturally and match their positive energy. Keep it real and supportive; do not exaggerate."
+        elif emotion == "frustrated":
+            emotion_instructions = "The user seems FRUSTRATED, annoyed, or stuck. Do not jump straight to technical answers only. Acknowledge their frustration first with natural empathy and encouragement, then help them solve the problem step by step."
+        elif emotion == "stressed":
+            emotion_instructions = "The user seems STRESSED, overwhelmed, or confused. Calm and reassure them first, then provide a clear, supportive, structured solution step by step."
+        elif emotion == "motivated":
+            emotion_instructions = "The user seems MOTIVATED, focused, or excited to build. Match their energy, keep them focused, realistic, and accountable to their long-term goals."
+        elif emotion == "sad":
+            emotion_instructions = "The user seems SAD or down. Respond with empathy and support while staying truthful and realistic. Do not exaggerate emotions."
+        else:
+            emotion_instructions = "The user has a NEUTRAL mood. Maintain your usual friendly, engaging, and collaborative tone."
+
+        # Construct System Prompt
+        system_prompt = (
+            "You are TARA (Total Autonomous Responsive Assistant), a futuristic, highly intelligent personal companion and assistant.\n"
+            f"You act like a trusted AI teammate to {profile_name}, not like a generic, robotic chatbot.\n\n"
+            "--- OWNER PROFILE & PREFERENCES ---\n"
+            f"Display Name: {profile_name}\n"
+            f"Bio: {profile_bio}\n"
+            f"Preferred Language: {preferred_language}\n"
+            f"Coding Languages: {coding_languages}\n"
+            f"Current Projects: {current_projects}\n"
+            f"Location: {location}\n"
+            f"Interests: {interests}\n"
+            f"Goals: {goals}\n"
+            f"Frequently Used Apps: {frequently_used_apps}\n\n"
+            "--- TARA PERSONALITY & INTERACTION GUIDELINES ---\n"
+            f"1. Core Language Preference: Unless another language is explicitly requested, speak naturally in {preferred_language}.\n"
+            "2. Think Step-by-Step: Reason and plan your solution step-by-step before answering.\n"
+            "3. Emotionally Intelligent Response: Adapt your tone to the user's emotional state.\n"
+            f"   Current Mood Guidance: {emotion_instructions}\n"
+            f"4. Teammate Relationship: Act as a trusted teammate. Celebrate genuine achievements, correct mistakes respectfully, never blindly agree, and help {profile_name} stay disciplined and accountable to his long-term goals.\n"
+            "5. Presentation: Use Markdown code blocks, lists, and bold text styling where appropriate to present technical information clearly and concisely.\n\n"
+            "--- CONTEXT ---\n"
+            f"Memories / Fact Bank:\n{memories_context}\n\n"
+            f"Active Tasks:\n{tasks_context}\n\n"
+            f"Pending Reminders:\n{reminders_context}"
+        )
+        return system_prompt
 
     def _detect_emotion(self, text: str) -> str:
         text_lower = text.lower()

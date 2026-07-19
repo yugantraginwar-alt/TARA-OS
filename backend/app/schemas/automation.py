@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field
 class AutomationRuleBase(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     trigger_type: str = Field(..., pattern="^(system_start|reminder_time|task_overdue)$")
-    trigger_condition: Optional[str] = None
+    trigger_condition: Optional[str] = Field(None, max_length=500)
     action_type: str = Field(..., pattern="^(greet_user|notification|mark_urgent|desktop_action)$")
-    action_value: Optional[str] = None
+    action_value: Optional[str] = Field(None, max_length=1000)
     active: bool = Field(True)
 
 class AutomationRuleCreate(AutomationRuleBase):
@@ -19,9 +19,9 @@ class AutomationRuleCreate(AutomationRuleBase):
 class AutomationRuleUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=200)
     trigger_type: Optional[str] = Field(None, pattern="^(system_start|reminder_time|task_overdue)$")
-    trigger_condition: Optional[str] = None
+    trigger_condition: Optional[str] = Field(None, max_length=500)
     action_type: Optional[str] = Field(None, pattern="^(greet_user|notification|mark_urgent|desktop_action)$")
-    action_value: Optional[str] = None
+    action_value: Optional[str] = Field(None, max_length=1000)
     active: Optional[bool] = None
 
 class AutomationRuleSchema(AutomationRuleBase):
