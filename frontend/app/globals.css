@@ -1,0 +1,248 @@
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
+
+@import "tailwindcss";
+
+:root {
+  /* Cinematic OS Theme Colors */
+  --bg-base: #030307;
+  --bg-surface: rgba(10, 12, 22, 0.45);
+  --bg-surface-hover: rgba(18, 22, 38, 0.6);
+  --border-color: rgba(6, 182, 212, 0.12); /* Cyan base borders */
+  --border-hover: rgba(6, 182, 212, 0.25);
+  --text-primary: #e0f2fe; /* Light sky blue */
+  --text-secondary: #94a3b8;
+  --text-muted: #475569;
+  
+  /* Cyan HUD Accent */
+  --accent-rgb: 6, 182, 212; 
+  
+  /* State Based Colors */
+  --state-idle: 6, 182, 212;        /* Cyan */
+  --state-listening: 34, 197, 94;    /* Green */
+  --state-thinking: 249, 115, 22;    /* Orange */
+  --state-generating: 168, 85, 247;  /* Purple */
+  --state-speaking: 59, 130, 246;    /* Blue */
+  --state-completed: 16, 185, 129;   /* Emerald */
+  --state-error: 239, 68, 68;        /* Red */
+}
+
+/* Light Theme overrides */
+html:not(.dark) {
+  --bg-base: #f1f5f9;
+  --bg-surface: rgba(255, 255, 255, 0.6);
+  --bg-surface-hover: rgba(241, 245, 249, 0.85);
+  --border-color: rgba(14, 165, 233, 0.15);
+  --border-hover: rgba(14, 165, 233, 0.3);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+}
+
+/* Accent Color overrides */
+.accent-blue {
+  --accent-rgb: 59, 130, 246;
+}
+.accent-purple {
+  --accent-rgb: 147, 51, 234;
+}
+.accent-cyan {
+  --accent-rgb: 6, 182, 212;
+}
+
+@theme {
+  --color-accent: rgb(var(--accent-rgb));
+  --color-accent-hover: rgba(var(--accent-rgb), 0.85);
+  --color-accent-glow: rgba(var(--accent-rgb), 0.2);
+  --color-accent-border: rgba(var(--accent-rgb), 0.35);
+
+  --color-bg-base: var(--bg-base);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-surface-hover: var(--bg-surface-hover);
+  --color-border-color: var(--border-color);
+  --color-border-hover: var(--border-hover);
+  
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+
+  --font-sans: 'Plus Jakarta Sans', sans-serif;
+  --font-display: 'Outfit', sans-serif;
+
+  --animate-spin-clockwise: spin-clockwise 20s linear infinite;
+  --animate-spin-counter: spin-counter 15s linear infinite;
+  --animate-spin-fast: spin-clockwise 3s linear infinite;
+  --animate-pulse-glow: pulse-glow 2s ease-in-out infinite alternate;
+  --animate-sonar: sonar-expand 1.5s cubic-bezier(0.1, 0.8, 0.3, 1) infinite;
+  --animate-scan: scan-line 4s linear infinite;
+}
+
+/* HUD Rotation & Ring Keyframes */
+@keyframes spin-clockwise {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spin-counter {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes pulse-glow {
+  0% {
+    transform: scale(0.97);
+    filter: drop-shadow(0 0 15px rgba(var(--accent-rgb), 0.35)) drop-shadow(0 0 30px rgba(var(--accent-rgb), 0.15));
+  }
+  100% {
+    transform: scale(1.03);
+    filter: drop-shadow(0 0 25px rgba(var(--accent-rgb), 0.6)) drop-shadow(0 0 50px rgba(var(--accent-rgb), 0.3));
+  }
+}
+
+@keyframes sonar-expand {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes scan-line {
+  0% { top: 0%; }
+  50% { top: 100%; }
+  100% { top: 0%; }
+}
+
+/* Global resets */
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Background HUD grid effect */
+body::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: 
+    linear-gradient(rgba(6, 182, 212, 0.02) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(6, 182, 212, 0.02) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-position: center;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Scanner line overlay for the cinematic OS */
+.hud-scanner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(6, 182, 212, 0.25), transparent);
+  pointer-events: none;
+  z-index: 1;
+  animation: scan-line 6s linear infinite;
+}
+
+/* Glassmorphism custom classes */
+.glass-panel {
+  background: var(--bg-surface);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.glass-panel:hover {
+  border-color: var(--border-hover);
+  box-shadow: 0 8px 32px 0 rgba(var(--accent-rgb), 0.05);
+}
+
+.glass-card {
+  background: rgba(10, 15, 30, 0.25);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-color);
+  border-radius: 1rem;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.glass-card:hover {
+  transform: translateY(-2px);
+  background: var(--bg-surface-hover);
+  border-color: rgba(var(--accent-rgb), 0.35);
+  box-shadow: 0 12px 24px -12px rgba(var(--accent-rgb), 0.25);
+}
+
+.glass-input {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 0.75rem;
+  outline: none;
+  transition: all 0.2s ease;
+}
+
+.glass-input:focus {
+  border-color: rgb(var(--accent-rgb));
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.15);
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(6, 182, 212, 0.15);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(6, 182, 212, 0.45);
+}
+
+/* HUD status glowing rings */
+.orb-glow-idle {
+  box-shadow: 0 0 40px 10px rgba(var(--state-idle), 0.25);
+}
+.orb-glow-listening {
+  box-shadow: 0 0 50px 15px rgba(var(--state-listening), 0.4);
+}
+.orb-glow-thinking {
+  box-shadow: 0 0 55px 15px rgba(var(--state-thinking), 0.4);
+}
+.orb-glow-generating {
+  box-shadow: 0 0 50px 15px rgba(var(--state-generating), 0.4);
+}
+.orb-glow-speaking {
+  box-shadow: 0 0 60px 20px rgba(var(--state-speaking), 0.45);
+}
+.orb-glow-completed {
+  box-shadow: 0 0 45px 10px rgba(var(--state-completed), 0.35);
+}
+.orb-glow-error {
+  box-shadow: 0 0 55px 20px rgba(var(--state-error), 0.5);
+}
+
+pre {
+  background: rgba(2, 2, 5, 0.8) !important;
+  border: 1px solid var(--border-color);
+  border-radius: 0.75rem;
+}

@@ -1,0 +1,17 @@
+.env
+.env.local
+.env.production
+venv/
+node_modules/
+__pycache__/
+*.db
+*.sqlite
+*.sqlite3
+logs/
+temp/
+uploads/
+dist/
+build/
+.next/
+brain/
+*.wav
