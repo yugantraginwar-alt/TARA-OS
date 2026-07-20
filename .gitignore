@@ -1,6 +1,7 @@
 .env
 .env.local
 .env.production
+.env.*
 venv/
 node_modules/
 __pycache__/
@@ -13,5 +14,6 @@ uploads/
 dist/
 build/
 .next/
+.pytest_cache/
 brain/
 *.wav

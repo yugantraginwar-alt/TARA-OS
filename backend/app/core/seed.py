@@ -133,7 +133,7 @@ def seed_db(db: Session):
             ),
             Reminder(
                 id="rem-3",
-                title="Check Piper TTS Pronunciation Dictionaries",
+                title="Check Kokoro TTS Pronunciation Dictionaries",
                 dueDate="2026-07-19T09:00:00",
                 completed=False
             ),

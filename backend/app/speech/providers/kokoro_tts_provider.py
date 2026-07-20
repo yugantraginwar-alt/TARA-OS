@@ -29,48 +29,38 @@ class KokoroTTSProvider(BaseProvider):
         # No resources to release.
 
     async def process(self, text: str) -> str:
-        """Generate a mock audio URL for the given text.
-        Returns a URL that can be served statically or via a placeholder endpoint.
+        """Generate audio URL using Google TTS for high reliability and native Hindi female voice.
         """
-        from kokoro import KPipeline
-        import soundfile as sf
+        import re
         import uuid
-        # Initialize pipeline (use default female voice "af_sarah")
-        pipeline = KPipeline(lang_code='a')  # 'a' = English (American)
-        # Generate audio generator
-        generator = pipeline(text, voice='af_sarah')
-        # Collect audio chunks
-        audio_chunks = []
-        for _, _, audio in generator:
-            audio_chunks.append(audio)
-        # Concatenate
-        import numpy as np
-        audio_numpy_chunks = []
-        for chunk in audio_chunks:
-            if hasattr(chunk, 'numpy'):
-                audio_numpy_chunks.append(chunk.numpy())
-            else:
-                audio_numpy_chunks.append(chunk)
-        full_audio = np.concatenate(audio_numpy_chunks)
-        # Save to wav file
+        from gtts import gTTS
+        
+        # Check for Devanagari characters to detect Hindi
+        has_hindi = bool(re.search(r'[\u0900-\u097F]', text))
+        lang = 'hi' if has_hindi else 'en'
+        
+        # Generate audio using Google TTS
+        tts = gTTS(text=text, lang=lang, slow=False)
+        
         audio_id = uuid.uuid4().hex
-        filename = f"kokoro_{audio_id}.wav"
+        filename = f"gtts_{audio_id}.mp3"
         os.makedirs("static/audio", exist_ok=True)
         filepath = f"static/audio/{filename}"
-        # Write using soundfile (expects numpy array and samplerate)
-        sf.write(filepath, full_audio, 24000)
+        
+        # Save to mp3 file
+        tts.save(filepath)
 
         # Cleanup old temporary audio files (older than 10 minutes)
         import time
         try:
             for f in os.listdir("static/audio"):
                 f_path = os.path.join("static/audio", f)
-                if f.startswith("kokoro_") and f.endswith(".wav"):
+                if (f.startswith("kokoro_") or f.startswith("gtts_")) and (f.endswith(".wav") or f.endswith(".mp3")):
                     if time.time() - os.path.getmtime(f_path) > 600:
                         os.remove(f_path)
         except Exception as e:
             logger.warning(f"Failed to cleanup old audio files: {e}")
 
         url = f"/static/audio/{filename}"
-        logger.info(f"Kokoro TTS generated URL: {url} for text: {text[:30]}")
+        logger.info(f"gTTS generated URL: {url} for text: {text[:30]}")
         return url

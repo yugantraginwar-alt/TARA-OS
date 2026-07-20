@@ -2,37 +2,69 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTaraStore } from '@/store/useTaraStore';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Mic, MicOff, Volume2, VolumeX, Square, Sparkles, Clock } from 'lucide-react';
+import { Mic, MicOff, Volume2, VolumeX, Square, Sparkles, Clock, Ear } from 'lucide-react';
 
 // Backend API base URL
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
-export default function VoicePage() {
+// Extended window interface for webkitSpeechRecognition
+declare global {
+  interface Window {
+    SpeechRecognition: any;
+    webkitSpeechRecognition: any;
+  }
+}
 
+export default function VoicePage() {
   const { aiState, setAiState } = useTaraStore();
   const [isRecording, setIsRecording] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [time, setTime] = useState(0);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [lastTranscript, setLastTranscript] = useState<string>('');
+  const [taraResponse, setTaraResponse] = useState<string>('');
+  
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const speakerOnRef = useRef<boolean>(true);
-  const isRecordingRef = useRef<boolean>(false);
-  const isStartingRef = useRef<boolean>(false);
-  const [lastTranscript, setLastTranscript] = useState<string>('');
-  const [taraResponse, setTaraResponse] = useState<string>('');
+  
+  // VAD and AudioContext references
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isSpeakingRef = useRef<boolean>(false);
+  
+  // Wake Word references
+  const recognitionRef = useRef<any>(null);
+  const isWakeWordListeningRef = useRef<boolean>(false);
+  
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const isCancelledRef = useRef<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Initialize SpeechSynthesis and Audio element
   useEffect(() => {
     audioRef.current = new Audio();
     audioRef.current.load();
+    
+    // Warmup audio
+    if (typeof window !== 'undefined') {
+      audioRef.current.volume = 1.0;
+    }
+    
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = '';
+      }
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+      if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
       }
     };
   }, []);
@@ -41,7 +73,6 @@ export default function VoicePage() {
     speakerOnRef.current = speakerOn;
   }, [speakerOn]);
 
-
   // Timer handling while recording
   useEffect(() => {
     if (isRecording) {
@@ -49,35 +80,104 @@ export default function VoicePage() {
     } else {
       if (timerRef.current) clearInterval(timerRef.current);
       timerRef.current = null;
-      setTime(0);
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [isRecording]);
 
-  // Helper: start a new voice session on backend
+  // ---------- WAKE WORD DETECTION ----------
+  const startWakeWordListener = () => {
+    if (isWakeWordListeningRef.current) return;
+    if (aiState !== 'idle' && aiState !== 'completed') return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      console.warn("SpeechRecognition API not supported in this browser. Wake word won't work.");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+
+    recognition.onstart = () => {
+      isWakeWordListeningRef.current = true;
+      console.log("[WAKE WORD] Listening for 'Hey TARA'...");
+    };
+
+    recognition.onresult = (event: any) => {
+      if (aiState !== 'idle' && aiState !== 'completed') return; // Ignore if already in conversation
+      
+      let interimTranscript = '';
+      let finalTranscript = '';
+
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
+        }
+      }
+
+      const combined = (finalTranscript + ' ' + interimTranscript).toLowerCase();
+      if (combined.includes('hey tara')) {
+        console.log("[WAKE WORD] Detected!");
+        recognition.stop();
+        startRecording(); // Enter conversation mode
+      }
+    };
+
+    let lastError = '';
+
+    recognition.onerror = (event: any) => {
+      lastError = event.error;
+      console.warn(`[WAKE WORD] Warning: ${event.error}. Wake word may be unavailable.`);
+    };
+
+    recognition.onend = () => {
+      isWakeWordListeningRef.current = false;
+      // Auto-restart wake word listener if we are still idle
+      if (aiState === 'idle' || aiState === 'completed') {
+        // If it was a network error, wait longer to prevent spamming
+        const retryDelay = lastError === 'network' ? 5000 : 500;
+        setTimeout(startWakeWordListener, retryDelay);
+      }
+    };
+
+    try {
+      recognition.start();
+      recognitionRef.current = recognition;
+    } catch (e) {
+      console.error("[WAKE WORD] Failed to start:", e);
+    }
+  };
+
+  // Start wake word listener when idle
+  useEffect(() => {
+    if ((aiState === 'idle' || aiState === 'completed') && !isRecording) {
+      startWakeWordListener();
+    } else {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+    }
+  }, [aiState, isRecording]);
+
+  // ---------- VOICE SESSION HELPERS ----------
   const startVoiceSession = async (): Promise<string> => {
-
-
     const res = await fetch(`${API_BASE}/voice/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-
-    if (!res.ok) {
-      console.error('Failed response', res.status);
-      throw new Error('Failed to start voice session');
-    }
+    if (!res.ok) throw new Error('Failed to start voice session');
     const data = await res.json();
-
     setSessionId(data.session_id);
     sessionIdRef.current = data.session_id;
-
     return data.session_id;
   };
 
-  // Helper: stop voice session on backend
   const stopVoiceSession = async (id: string) => {
     await fetch(`${API_BASE}/voice/stop`, {
       method: 'POST',
@@ -88,21 +188,62 @@ export default function VoicePage() {
     sessionIdRef.current = null;
   };
 
-  // Start recording and backend session
-  const startRecording = async () => {
-    if (isRecordingRef.current || isStartingRef.current) {
-      console.warn('startRecording: already recording or starting process');
-      return;
+  // ---------- SILENCE DETECTION (VAD) ----------
+  const monitorSilence = () => {
+    if (!analyserRef.current) return;
+    
+    const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
+    analyserRef.current.getByteFrequencyData(dataArray);
+    
+    let sum = 0;
+    for (let i = 0; i < dataArray.length; i++) {
+      sum += dataArray[i];
     }
-    isStartingRef.current = true;
+    const average = sum / dataArray.length;
+    
+    // Silence threshold
+    if (average > 10) { 
+      // User is speaking
+      isSpeakingRef.current = true;
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+    } else {
+      // Silence detected
+      if (!silenceTimerRef.current) {
+        // Start 2 second timer if they spoke, 7 second initial cutoff if they never spoke
+        const cutoffTime = isSpeakingRef.current ? 2000 : 7000;
+        silenceTimerRef.current = setTimeout(() => {
+          console.log(`[VAD] ${cutoffTime/1000} seconds of silence detected. Stopping recording.`);
+          stopRecording();
+        }, cutoffTime);
+      }
+    }
+    
+    if (isRecording) {
+      requestAnimationFrame(monitorSilence);
+    }
+  };
 
+  // ---------- RECORDING LOGIC ----------
+  const startRecording = async () => {
+    if (isRecording) return;
+    
     try {
       const id = await startVoiceSession();
-
-
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-
+      
+      // Setup AudioContext for VAD
+      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      audioContextRef.current = audioCtx;
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      const source = audioCtx.createMediaStreamSource(stream);
+      source.connect(analyser);
+      analyserRef.current = analyser;
+      isSpeakingRef.current = false; // Reset speaking state
+      isCancelledRef.current = false; // Reset cancellation state
 
       let options: MediaRecorderOptions = {};
       if (typeof MediaRecorder !== 'undefined') {
@@ -112,120 +253,156 @@ export default function VoicePage() {
           options = { mimeType: 'audio/webm' };
         }
       }
+      
       const recorder = new MediaRecorder(stream, options);
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
-
-      recorder.onstart = () => {
-
-      };
-
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) {
-          audioChunksRef.current.push(e.data);
-
-        } else {
-          console.warn('[STEP 6 WARN] ondataavailable fired with 0 bytes');
-        }
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
       recorder.onstop = async () => {
-
-
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-
-
         await uploadAudio(blob);
-
-        // Cleanup media tracks
-        stream.getTracks().forEach((t) => {
-          t.stop();
-
-        });
+        
+        // Cleanup VAD and tracks
+        if (audioContextRef.current) audioContextRef.current.close();
+        stream.getTracks().forEach((t) => t.stop());
         mediaRecorderRef.current = null;
         await stopVoiceSession(id);
       };
 
-      recorder.onerror = (e: any) => {
-        console.error('[STEP 4 ERROR] MediaRecorder error:', e.error || e);
+      recorder.onstart = () => {
+        setAiState('listening');
+        setIsRecording(true);
+        setTime(0);
       };
-
-
-      recorder.start(250);
-
       
-      isRecordingRef.current = true;
-      setIsRecording(true);
-      setAiState('listening');
-
+      recorder.start(250);
+      
+      // Start VAD loop
+      monitorSilence();
+      
     } catch (err) {
       console.error('[PIPELINE ERROR] Error starting recording:', err);
-    } finally {
-      isStartingRef.current = false;
     }
   };
 
-  useEffect(() => {
-    if (aiState === 'listening' && !isRecordingRef.current && !isStartingRef.current) {
-
-      startRecording();
-    }
-  }, [aiState]);
-
-  // Stop recording manually
   const stopRecording = () => {
-
-    isRecordingRef.current = false;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-
       mediaRecorderRef.current.stop();
-    } else {
-      console.warn('stopRecording: recorder is null or inactive');
     }
     setIsRecording(false);
-    setAiState('idle');
+    setAiState('thinking');
   };
 
-  // Upload recorded audio to backend endpoints
+  // ---------- TTS PLAYBACK ----------
+  const speakText = (text: string, backendAudioUrl?: string) => {
+    if (!speakerOnRef.current) {
+      setAiState('completed');
+      return;
+    }
+    
+    setAiState('speaking');
+    
+    // Play Kokoro Backend Audio directly
+    playBackendAudio(backendAudioUrl, text);
+  };
+
+  const playBackendAudio = async (url?: string, textToSpeak?: string) => {
+    if (!url) {
+       setAiState('completed');
+       // Continuous conversation return
+       setTimeout(startRecording, 500);
+       return;
+    }
+    
+    const fullAudioUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+    try {
+      // Fetch as blob to inject X-TARA-TOKEN automatically via interceptor
+      const res = await fetch(fullAudioUrl);
+      if (!res.ok) throw new Error(`Audio fetch failed: ${res.status}`);
+      
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      
+      if (audioRef.current) {
+        audioRef.current.src = objectUrl;
+        await audioRef.current.play();
+        audioRef.current.onended = () => {
+          setAiState('completed');
+          URL.revokeObjectURL(objectUrl);
+          // Continuous conversation return
+          setTimeout(startRecording, 500);
+        };
+      }
+    } catch (err) {
+      console.error('[AUDIO PLAY ERROR] Backend audio blocked by browser, falling back to local TTS.', err);
+      // Fallback to browser TTS (Google Hindi voice if available)
+      if (window.speechSynthesis && textToSpeak) {
+        const utterance = new SpeechSynthesisUtterance(textToSpeak);
+        const voices = window.speechSynthesis.getVoices();
+        const hindiVoice = voices.find(v => v.lang.startsWith('hi') || v.name.includes('Google हिन्दी') || v.name.includes('Google Hindi'));
+        if (hindiVoice) {
+          utterance.voice = hindiVoice;
+        } else {
+           const fallbackVoice = voices.find(v => v.name.includes('Google'));
+           if (fallbackVoice) utterance.voice = fallbackVoice;
+        }
+        utterance.onend = () => {
+          setAiState('completed');
+          setTimeout(startRecording, 500);
+        };
+        utterance.onerror = (e) => {
+          console.error("[TTS FALLBACK ERROR]", e);
+          setAiState('completed');
+          setTimeout(startRecording, 500);
+        };
+        window.speechSynthesis.speak(utterance);
+      } else {
+        setAiState('completed');
+        setTimeout(startRecording, 500);
+      }
+    }
+  };
+
+  // ---------- AUDIO UPLOAD & LLM ----------
   const uploadAudio = async (blob: Blob) => {
-
+    if (isCancelledRef.current) {
+      console.log("[PIPELINE] Upload aborted due to manual cancellation.");
+      return;
+    }
     const activeSessionId = sessionIdRef.current || 'default';
-
-
     const form = new FormData();
     form.append('session_id', activeSessionId);
     form.append('file', blob, 'audio.webm');
 
+    abortControllerRef.current = new AbortController();
+    const timeoutId = setTimeout(() => abortControllerRef.current?.abort(), 120000); // 120s timeout for local LLMs
+
     try {
-      setAiState('thinking');
-
-      // 1. Step 10: Call /voice/transcribe endpoint
-
-      const transcribeRes = await fetch(`${API_BASE}/voice/transcribe`, {
-        method: 'POST',
-        body: form,
-      });
-
-      if (transcribeRes.ok) {
-        const transcribeData = await transcribeRes.json();
-
-        if (transcribeData.text) {
-          setLastTranscript(transcribeData.text);
-        }
-      }
-
-      // 2. Step 10: Call /voice/live endpoint for conversation & TTS
-
       const liveRes = await fetch(`${API_BASE}/voice/live`, {
         method: 'POST',
         body: form,
+        signal: abortControllerRef.current.signal,
       });
-
+      clearTimeout(timeoutId);
+      
+      if (isCancelledRef.current) return;
 
       if (!liveRes.ok) throw new Error(`Live voice request failed with status ${liveRes.status}`);
       const data = await liveRes.json();
-
+      
+      if (activeSessionId !== sessionIdRef.current) {
+         console.log("[PIPELINE] Discarding response from an old session.");
+         return;
+      }
       
       if (data.transcription) {
         setLastTranscript(data.transcription);
@@ -233,56 +410,44 @@ export default function VoicePage() {
       if (data.response) {
         setTaraResponse(data.response);
       }
-
-      // Play synthesized audio if speaker is on
-      if (speakerOnRef.current && data.audio_url) {
-        const fullAudioUrl = data.audio_url.startsWith('http') ? data.audio_url : `${API_BASE}${data.audio_url}`;
-
-        setAiState('speaking');
-        if (audioRef.current) {
-          audioRef.current.src = fullAudioUrl;
-          audioRef.current.play()
-            .then(() => {
-
-            })
-            .catch((err) => {
-              console.error('[AUDIO PLAY ERROR] Playback failed/rejected:', err);
-            });
-          audioRef.current.onended = () => {
-
-            setAiState('completed');
-          };
-        } else {
-          const audio = new Audio(fullAudioUrl);
-          audio.play().catch(e => console.error('Fallback audio play failed:', e));
-          audio.onended = () => setAiState('completed');
-        }
+      
+      // Only speak if transcription was not empty (prevents loops on silence)
+      if (data.transcription && data.transcription.trim().length > 0) {
+          speakText(data.response || "No response", data.audio_url);
       } else {
-        setAiState('completed');
+          // If empty transcription, just go back to listening
+          setAiState('completed');
+          setTimeout(startRecording, 500);
       }
-    } catch (err) {
+      
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      if (err.name === 'AbortError') {
+        console.log('[PIPELINE] Request was aborted or timed out.');
+        if (!isCancelledRef.current) {
+           setAiState('error');
+           setTimeout(() => setAiState('idle'), 2000);
+        }
+        return;
+      }
       console.error('[STEP 10 ERROR] Audio upload failed:', err);
-      setAiState('error');
+      if (!isCancelledRef.current) {
+        setAiState('error');
+        setTimeout(() => setAiState('idle'), 2000);
+      }
     }
   };
 
-
   const handleStartStop = () => {
-
-    
-    // Warm up/unlock the audio context within the user gesture!
     if (audioRef.current) {
-      audioRef.current.play()
-        .then(() => {
-          audioRef.current?.pause();
-        })
-        .catch(err => {
-
-        });
+      audioRef.current.play().then(() => audioRef.current?.pause()).catch(() => {});
     }
 
     if (isRecording) {
+      isCancelledRef.current = true;
+      if (abortControllerRef.current) abortControllerRef.current.abort();
       stopRecording();
+      setAiState('idle'); // Manual stop goes back to idle (wake word mode)
     } else {
       startRecording();
     }
@@ -304,12 +469,11 @@ export default function VoicePage() {
         return 'TARA is speaking...';
       case 'idle':
       default:
-        return 'Voice Link Standby';
+        return 'Wake Word Standby (Say "Hey TARA")';
     }
   };
 
-  // UI styling classes (unchanged)
-  const stateClasses = {
+  const stateClasses: Record<string, string> = {
     idle: 'border-cyan-500/20 text-cyan-400 orb-glow-idle',
     listening: 'border-green-500/40 text-green-400 orb-glow-listening',
     understanding: 'border-emerald-500/40 text-emerald-400 orb-glow-listening',
@@ -334,7 +498,7 @@ export default function VoicePage() {
                   : aiState === 'thinking'
                   ? 'bg-orange-500 animate-pulse'
                   : 'bg-blue-500 animate-pulse'
-                : 'bg-text-muted'
+                : (aiState === 'idle' || aiState === 'completed') ? 'bg-cyan-400 animate-pulse' : 'bg-text-muted'
             }`}
           />
           <span className="text-xs font-bold uppercase tracking-wider text-text-secondary">
@@ -352,7 +516,6 @@ export default function VoicePage() {
       {/* Main Core Mic with orbiting rings */}
       <div className="flex-1 flex flex-col items-center justify-center space-y-14 relative w-full max-w-xl">
         <div className="relative flex items-center justify-center w-80 h-80">
-          {/* Pulsing Sonar expansion rings */}
           <AnimatePresence>
             {isRecording && (
               <>
@@ -374,12 +537,10 @@ export default function VoicePage() {
             )}
           </AnimatePresence>
 
-          {/* Orbit HUD Rings */}
           <div className="absolute w-72 h-72 rounded-full border border-dashed border-accent/20 animate-spin-clockwise pointer-events-none" />
           <div className="absolute w-64 h-64 rounded-full border-2 border-dashed border-accent/15 animate-spin-counter pointer-events-none" />
           <div className="absolute w-56 h-56 rounded-full border border-accent/25 pointer-events-none" />
 
-          {/* Central Mic button */}
           <button
             onClick={handleStartStop}
             data-testid="mic-button"
@@ -420,8 +581,8 @@ export default function VoicePage() {
             })
           ) : (
             <div className="text-[11px] text-text-muted italic flex items-center gap-2 font-bold tracking-wider uppercase">
-              <Sparkles className="w-4 h-4 text-accent" />
-              Tap core to engage vocal dialogue link
+              <Ear className="w-4 h-4 text-accent animate-pulse" />
+              Say "Hey TARA" or tap to engage
             </div>
           )}
         </div>
@@ -469,9 +630,8 @@ export default function VoicePage() {
       </div>
 
       <span className="text-[9px] text-text-muted text-center tracking-widest uppercase max-w-sm mb-1">
-        Vocal Interface: Hinglish Synthesis Telemetry
+        Vocal Interface: Hinglish Synthesis Telemetry (Continuous Mode)
       </span>
     </div>
   );
 }
-

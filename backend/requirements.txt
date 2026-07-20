@@ -13,3 +13,4 @@ faster-whisper
 sounddevice
 kokoro
 soundfile
+gTTS>=2.5.0

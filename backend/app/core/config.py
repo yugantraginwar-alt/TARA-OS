@@ -18,9 +18,8 @@ class Settings:
     # Database Setup
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./tara.db")
     
-    # Speech Recognition & Synthesis Sockets
+    # Speech Recognition Sockets
     WHISPER_URL: str = os.getenv("WHISPER_URL", "http://localhost:8090")
-    PIPER_URL: str = os.getenv("PIPER_URL", "http://localhost:8080")
     
     # Large Language Model Sockets
     OLLAMA_HOST: str = os.getenv("OLLAMA_HOST", "http://localhost:11434")

@@ -64,10 +64,22 @@ class FasterWhisperSTTProvider(BaseProvider):
             tmp_path = tmp.name
         try:
             logger.info("Running Whisper transcription (may take a few seconds).")
-            segments, info = self._model.transcribe(tmp_path, language=None)
-            transcription = " ".join([segment.text for segment in segments])
+            # Primary attempt: Force hi (Hindi/Hinglish) with prompt
+            segments, info = self._model.transcribe(
+                tmp_path, 
+                language="hi",
+                initial_prompt="This is a natural conversation in Hinglish, mixing Hindi and English words. Speak naturally."
+            )
+            transcription = " ".join([segment.text for segment in segments]).strip()
+            
+            # Fallback to en if transcription fails or is empty
+            if not transcription:
+                logger.warning("Hinglish transcription empty. Falling back to 'en'.")
+                segments, info = self._model.transcribe(tmp_path, language="en")
+                transcription = " ".join([segment.text for segment in segments]).strip()
+                
             logger.info(f"Whisper transcription completed: {transcription[:100]}")
-            return transcription.strip()
+            return transcription
         except Exception as exc:
             logger.warning(f"Whisper transcription failed (possibly corrupt audio): {exc}")
             return ""
