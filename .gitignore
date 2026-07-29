@@ -17,3 +17,6 @@ build/
 .pytest_cache/
 brain/
 *.wav
+*.mp3
+backend/static/audio/
+report_folder/
