@@ -1,11 +1,16 @@
 'use client';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useTaraStore } from '@/store/useTaraStore';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Mic, MicOff, Volume2, VolumeX, Square, Sparkles, Clock, Ear } from 'lucide-react';
+import { Mic, MicOff, Volume2, VolumeX, Square, Clock, Ear, AlertTriangle } from 'lucide-react';
 
 // Backend API base URL
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+// FIX RC-9 (Priority 9): Frontend timeout is 110s; backend Ollama timeout is 90s.
+// This ensures the backend always has a chance to time-out and return a clean error
+// before the frontend aborts the connection (eliminating the 120s/120s boundary race).
+const UPLOAD_TIMEOUT_MS = 110_000;
 
 // Extended window interface for webkitSpeechRecognition
 declare global {
@@ -14,6 +19,14 @@ declare global {
     webkitSpeechRecognition: any;
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Structured checkpoint logger
+// FIX RC-10 (Priority 10): All 17 pipeline checkpoints now emit tagged logs.
+// Each carries a session/turn context for easy trace reconstruction.
+// ─────────────────────────────────────────────────────────────────────────────
+const CP = (label: string, ...args: any[]) =>
+  console.log(`[${new Date().toISOString()}] [${label}]`, ...args);
 
 export default function VoicePage() {
   const { aiState, setAiState } = useTaraStore();
@@ -24,37 +37,46 @@ export default function VoicePage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [lastTranscript, setLastTranscript] = useState<string>('');
   const [taraResponse, setTaraResponse] = useState<string>('');
-  
+  const [micError, setMicError] = useState<string>('');
+
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const sessionIdRef = useRef<string | null>(null);
   const speakerOnRef = useRef<boolean>(true);
-  
+
   // VAD and AudioContext references
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isSpeakingRef = useRef<boolean>(false);
-  
+
+  // FIX RC-4 (Priority 4): Use a ref (not state) to control the VAD loop.
+  // The previous closure over `isRecording` (a state variable) was always false
+  // during the first animation frame, killing the loop after one tick.
+  const isRecordingLoopRef = useRef<boolean>(false);
+
   // Wake Word references
+  // FIX RC-7/RC-8 (Priority 8): Single restart authority.
+  // `wakeWordGenRef` is a monotonically-increasing generation counter.
+  // Each new recognition instance captures its generation at birth.
+  // When `onend` fires, it only acts if its generation matches the current one —
+  // stale onend callbacks from dead instances are silently discarded.
   const recognitionRef = useRef<any>(null);
   const isWakeWordListeningRef = useRef<boolean>(false);
-  
+  const wakeWordGenRef = useRef<number>(0);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const isCancelledRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Initialize SpeechSynthesis and Audio element
+  // Initialize Audio element on mount
   useEffect(() => {
     audioRef.current = new Audio();
     audioRef.current.load();
-    
-    // Warmup audio
     if (typeof window !== 'undefined') {
       audioRef.current.volume = 1.0;
     }
-    
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
@@ -86,16 +108,22 @@ export default function VoicePage() {
     };
   }, [isRecording]);
 
-  // ---------- WAKE WORD DETECTION ----------
-  const startWakeWordListener = () => {
+  // ─── WAKE WORD DETECTION ─────────────────────────────────────────────────
+  // FIX RC-8 (Priority 8): `startWakeWordListener` is the single restart authority.
+  // The useEffect below calls it; `onend` only resets the flag — it does NOT
+  // independently schedule a setTimeout restart anymore.
+  const startWakeWordListener = useCallback(() => {
     if (isWakeWordListeningRef.current) return;
     if (aiState !== 'idle' && aiState !== 'completed') return;
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      console.warn("SpeechRecognition API not supported in this browser. Wake word won't work.");
+      console.warn("[WAKE WORD] SpeechRecognition API not supported. Wake word won't work.");
       return;
     }
+
+    // Bump generation so any in-flight stale instances' onend won't restart
+    const myGen = ++wakeWordGenRef.current;
 
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
@@ -104,12 +132,12 @@ export default function VoicePage() {
 
     recognition.onstart = () => {
       isWakeWordListeningRef.current = true;
-      console.log("[WAKE WORD] Listening for 'Hey TARA'...");
+      CP('RECOGNITION_STARTED', `gen=${myGen}`);
     };
 
     recognition.onresult = (event: any) => {
-      if (aiState !== 'idle' && aiState !== 'completed') return; // Ignore if already in conversation
-      
+      if (aiState !== 'idle' && aiState !== 'completed') return;
+
       let interimTranscript = '';
       let finalTranscript = '';
 
@@ -123,49 +151,68 @@ export default function VoicePage() {
 
       const combined = (finalTranscript + ' ' + interimTranscript).toLowerCase();
       if (combined.includes('hey tara')) {
-        console.log("[WAKE WORD] Detected!");
+        CP('WAKEWORD_DETECTED', `phrase="${combined.trim().slice(0, 60)}"`, `gen=${myGen}`);
+        wakeWordGenRef.current++; // retire this recognition's authority before stopping
         recognition.stop();
-        startRecording(); // Enter conversation mode
+        startRecording();
       }
     };
 
-    let lastError = '';
-
     recognition.onerror = (event: any) => {
-      lastError = event.error;
-      console.warn(`[WAKE WORD] Warning: ${event.error}. Wake word may be unavailable.`);
+      const err: string = event.error;
+      CP('WAKE_WORD_ERROR', err, `gen=${myGen}`);
+
+      // FIX RC-8: Handle terminal browser errors — show UI warning, don't retry forever
+      if (err === 'not-allowed' || err === 'audio-capture') {
+        const msg =
+          err === 'not-allowed'
+            ? 'Microphone access denied. Please allow microphone in browser settings.'
+            : 'Microphone hardware not found or unavailable.';
+        setMicError(msg);
+        console.error(`[WAKE WORD] Terminal error: ${msg}`);
+        // Do NOT restart — the user must resolve the permission issue manually
+      }
+      // For non-terminal errors (network, etc.) `onend` will fire and useEffect
+      // will restart recognition after a debounce delay.
     };
 
     recognition.onend = () => {
+      // FIX RC-8: Only reset the flag — do NOT schedule an independent restart here.
+      // The useEffect dependency on [aiState, isRecording] is the single restart authority.
       isWakeWordListeningRef.current = false;
-      // Auto-restart wake word listener if we are still idle
-      if (aiState === 'idle' || aiState === 'completed') {
-        // If it was a network error, wait longer to prevent spamming
-        const retryDelay = lastError === 'network' ? 5000 : 500;
-        setTimeout(startWakeWordListener, retryDelay);
-      }
+      CP('WAKE_WORD_ENDED', `gen=${myGen}`);
     };
 
     try {
       recognition.start();
       recognitionRef.current = recognition;
     } catch (e) {
-      console.error("[WAKE WORD] Failed to start:", e);
+      console.error('[WAKE WORD] Failed to start recognition:', e);
+      isWakeWordListeningRef.current = false;
     }
-  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiState]);
 
-  // Start wake word listener when idle
+  // FIX RC-8: Single restart authority — this effect is the ONLY place that
+  // calls startWakeWordListener().  When isRecordingLoopRef dies or aiState
+  // returns to idle/completed, this effect re-runs with a small debounce.
   useEffect(() => {
     if ((aiState === 'idle' || aiState === 'completed') && !isRecording) {
-      startWakeWordListener();
+      // Small debounce to let old recognition instance fully clean up
+      const timer = setTimeout(() => {
+        startWakeWordListener();
+      }, 300);
+      return () => clearTimeout(timer);
     } else {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
+        try {
+          recognitionRef.current.stop();
+        } catch (_) {}
       }
     }
-  }, [aiState, isRecording]);
+  }, [aiState, isRecording, startWakeWordListener]);
 
-  // ---------- VOICE SESSION HELPERS ----------
+  // ─── VOICE SESSION HELPERS ────────────────────────────────────────────────
   const startVoiceSession = async (): Promise<string> => {
     const res = await fetch(`${API_BASE}/voice/start`, {
       method: 'POST',
@@ -179,30 +226,33 @@ export default function VoicePage() {
   };
 
   const stopVoiceSession = async (id: string) => {
-    await fetch(`${API_BASE}/voice/stop`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: id }),
-    });
+    try {
+      await fetch(`${API_BASE}/voice/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: id }),
+      });
+    } catch (e) {
+      console.warn('[PIPELINE] stopVoiceSession failed (non-fatal):', e);
+    }
     setSessionId(null);
     sessionIdRef.current = null;
   };
 
-  // ---------- SILENCE DETECTION (VAD) ----------
-  const monitorSilence = () => {
-    if (!analyserRef.current) return;
-    
+  // ─── SILENCE DETECTION (VAD) ──────────────────────────────────────────────
+  // FIX RC-4 (Priority 4): Gate the RAF loop on `isRecordingLoopRef.current`
+  // (a ref, not state) so it doesn't die after the first animation frame.
+  const monitorSilence = useCallback(() => {
+    if (!analyserRef.current || !isRecordingLoopRef.current) return;
+
     const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
     analyserRef.current.getByteFrequencyData(dataArray);
-    
+
     let sum = 0;
-    for (let i = 0; i < dataArray.length; i++) {
-      sum += dataArray[i];
-    }
+    for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
     const average = sum / dataArray.length;
-    
-    // Silence threshold
-    if (average > 10) { 
+
+    if (average > 10) {
       // User is speaking
       isSpeakingRef.current = true;
       if (silenceTimerRef.current) {
@@ -210,30 +260,34 @@ export default function VoicePage() {
         silenceTimerRef.current = null;
       }
     } else {
-      // Silence detected
+      // Silence detected — start countdown if not already started
       if (!silenceTimerRef.current) {
-        // Start 2 second timer if they spoke, 7 second initial cutoff if they never spoke
         const cutoffTime = isSpeakingRef.current ? 2000 : 7000;
         silenceTimerRef.current = setTimeout(() => {
-          console.log(`[VAD] ${cutoffTime/1000} seconds of silence detected. Stopping recording.`);
+          CP('VAD_SILENCE_DETECTED', `cutoff=${cutoffTime}ms — stopping recording`);
           stopRecording();
         }, cutoffTime);
       }
     }
-    
-    if (isRecording) {
+
+    // FIX RC-4: Check the REF, not the stale state closure
+    if (isRecordingLoopRef.current) {
       requestAnimationFrame(monitorSilence);
     }
-  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // ---------- RECORDING LOGIC ----------
+  // ─── RECORDING LOGIC ──────────────────────────────────────────────────────
   const startRecording = async () => {
-    if (isRecording) return;
-    
+    if (isRecording || isRecordingLoopRef.current) return;
+
+    setMicError('');
     try {
+      CP('MIC_STARTED', 'Requesting getUserMedia...');
       const id = await startVoiceSession();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      
+      CP('MIC_PERMISSION_GRANTED', `sessionId=${id}`);
+
       // Setup AudioContext for VAD
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioContextRef.current = audioCtx;
@@ -242,8 +296,8 @@ export default function VoicePage() {
       const source = audioCtx.createMediaStreamSource(stream);
       source.connect(analyser);
       analyserRef.current = analyser;
-      isSpeakingRef.current = false; // Reset speaking state
-      isCancelledRef.current = false; // Reset cancellation state
+      isSpeakingRef.current = false;
+      isCancelledRef.current = false;
 
       let options: MediaRecorderOptions = {};
       if (typeof MediaRecorder !== 'undefined') {
@@ -253,7 +307,7 @@ export default function VoicePage() {
           options = { mimeType: 'audio/webm' };
         }
       }
-      
+
       const recorder = new MediaRecorder(stream, options);
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
@@ -262,14 +316,26 @@ export default function VoicePage() {
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
+      // FIX: Add onerror handler that was previously missing entirely
+      recorder.onerror = (e: any) => {
+        console.error('[RECORDING ERROR] MediaRecorder error:', e);
+        stopRecording();
+        setAiState('error');
+        setTimeout(() => setAiState('idle'), 2000);
+      };
+
       recorder.onstop = async () => {
+        CP('RECORDING_STOPPED', `chunks=${audioChunksRef.current.length}`);
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        await uploadAudio(blob);
-        
-        // Cleanup VAD and tracks
-        if (audioContextRef.current) audioContextRef.current.close();
+
+        // Cleanup VAD and media tracks
+        if (audioContextRef.current) {
+          try { audioContextRef.current.close(); } catch (_) {}
+        }
         stream.getTracks().forEach((t) => t.stop());
         mediaRecorderRef.current = null;
+
+        await uploadAudio(blob);
         await stopVoiceSession(id);
       };
 
@@ -277,24 +343,37 @@ export default function VoicePage() {
         setAiState('listening');
         setIsRecording(true);
         setTime(0);
+        CP('RECORDING_STARTED', `sessionId=${id}`);
       };
-      
+
       recorder.start(250);
-      
-      // Start VAD loop
+
+      // FIX RC-4: Set the ref BEFORE calling monitorSilence so the first frame sees true
+      isRecordingLoopRef.current = true;
       monitorSilence();
-      
-    } catch (err) {
-      console.error('[PIPELINE ERROR] Error starting recording:', err);
+
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.error('[PIPELINE ERROR] Error starting recording:', msg);
+      // Surface mic permission errors to the user
+      if (msg.includes('Permission denied') || msg.includes('NotAllowedError')) {
+        setMicError('Microphone access denied. Please allow in browser settings.');
+      }
+      setAiState('idle');
+      isRecordingLoopRef.current = false;
     }
   };
 
   const stopRecording = () => {
+    CP('RECORDING_STOPPED', 'Manual or VAD stop triggered.');
+    // FIX RC-4: Kill the VAD loop via ref
+    isRecordingLoopRef.current = false;
+
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
-    
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
@@ -302,89 +381,108 @@ export default function VoicePage() {
     setAiState('thinking');
   };
 
-  // ---------- TTS PLAYBACK ----------
+  // ─── TTS PLAYBACK ─────────────────────────────────────────────────────────
   const speakText = (text: string, backendAudioUrl?: string) => {
     if (!speakerOnRef.current) {
+      CP('RETURN_TO_IDLE', 'Speaker muted — skipping TTS.');
       setAiState('completed');
       return;
     }
-    
+
     setAiState('speaking');
-    
-    // Play Kokoro Backend Audio directly
     playBackendAudio(backendAudioUrl, text);
   };
 
   const playBackendAudio = async (url?: string, textToSpeak?: string) => {
     if (!url) {
-       setAiState('completed');
-       // Continuous conversation return
-       setTimeout(startRecording, 500);
-       return;
+      // No audio URL — fallback to browser TTS immediately
+      browserTTSFallback(textToSpeak);
+      return;
     }
-    
+
     const fullAudioUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+    CP('PLAYBACK_STARTED', `url=${fullAudioUrl}`);
+
     try {
-      // Fetch as blob to inject X-TARA-TOKEN automatically via interceptor
       const res = await fetch(fullAudioUrl);
       if (!res.ok) throw new Error(`Audio fetch failed: ${res.status}`);
-      
+
       const blob = await res.blob();
       const objectUrl = URL.createObjectURL(blob);
-      
+
       if (audioRef.current) {
         audioRef.current.src = objectUrl;
         await audioRef.current.play();
         audioRef.current.onended = () => {
-          setAiState('completed');
+          CP('PLAYBACK_FINISHED', 'Backend audio ended — returning to listening.');
           URL.revokeObjectURL(objectUrl);
-          // Continuous conversation return
+          CP('RETURN_TO_IDLE', 'Scheduling next turn in 500ms.');
+          setAiState('completed');
           setTimeout(startRecording, 500);
         };
       }
     } catch (err) {
-      console.error('[AUDIO PLAY ERROR] Backend audio blocked by browser, falling back to local TTS.', err);
-      // Fallback to browser TTS (Google Hindi voice if available)
-      if (window.speechSynthesis && textToSpeak) {
-        const utterance = new SpeechSynthesisUtterance(textToSpeak);
-        const voices = window.speechSynthesis.getVoices();
-        const hindiVoice = voices.find(v => v.lang.startsWith('hi') || v.name.includes('Google हिन्दी') || v.name.includes('Google Hindi'));
-        if (hindiVoice) {
-          utterance.voice = hindiVoice;
-        } else {
-           const fallbackVoice = voices.find(v => v.name.includes('Google'));
-           if (fallbackVoice) utterance.voice = fallbackVoice;
-        }
-        utterance.onend = () => {
-          setAiState('completed');
-          setTimeout(startRecording, 500);
-        };
-        utterance.onerror = (e) => {
-          console.error("[TTS FALLBACK ERROR]", e);
-          setAiState('completed');
-          setTimeout(startRecording, 500);
-        };
-        window.speechSynthesis.speak(utterance);
-      } else {
-        setAiState('completed');
-        setTimeout(startRecording, 500);
-      }
+      console.error('[AUDIO PLAY ERROR] Backend audio failed, falling back to browser TTS.', err);
+      browserTTSFallback(textToSpeak);
     }
   };
 
-  // ---------- AUDIO UPLOAD & LLM ----------
+  const browserTTSFallback = (textToSpeak?: string) => {
+    if (window.speechSynthesis && textToSpeak) {
+      const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      const voices = window.speechSynthesis.getVoices();
+      const hindiVoice = voices.find(
+        (v) =>
+          v.lang.startsWith('hi') ||
+          v.name.includes('Google हिन्दी') ||
+          v.name.includes('Google Hindi')
+      );
+      if (hindiVoice) {
+        utterance.voice = hindiVoice;
+      } else {
+        const fallbackVoice = voices.find((v) => v.name.includes('Google'));
+        if (fallbackVoice) utterance.voice = fallbackVoice;
+      }
+      utterance.onend = () => {
+        CP('PLAYBACK_FINISHED', 'Browser TTS ended — returning to listening.');
+        CP('RETURN_TO_IDLE', 'Scheduling next turn in 500ms.');
+        setAiState('completed');
+        setTimeout(startRecording, 500);
+      };
+      utterance.onerror = (e) => {
+        console.error('[TTS FALLBACK ERROR]', e);
+        CP('RETURN_TO_IDLE', 'Browser TTS errored — returning to idle.');
+        setAiState('completed');
+        setTimeout(startRecording, 500);
+      };
+      window.speechSynthesis.speak(utterance);
+    } else {
+      CP('RETURN_TO_IDLE', 'No TTS available — returning to idle.');
+      setAiState('completed');
+      setTimeout(startRecording, 500);
+    }
+  };
+
+  // ─── AUDIO UPLOAD & LLM ───────────────────────────────────────────────────
   const uploadAudio = async (blob: Blob) => {
     if (isCancelledRef.current) {
-      console.log("[PIPELINE] Upload aborted due to manual cancellation.");
+      CP('UPLOAD_ABORTED', 'Manual cancellation before upload.');
       return;
     }
+
     const activeSessionId = sessionIdRef.current || 'default';
     const form = new FormData();
     form.append('session_id', activeSessionId);
     form.append('file', blob, 'audio.webm');
 
+    CP('AUDIO_UPLOADED', `sessionId=${activeSessionId}, blobSize=${blob.size}b`);
+
     abortControllerRef.current = new AbortController();
-    const timeoutId = setTimeout(() => abortControllerRef.current?.abort(), 120000); // 120s timeout for local LLMs
+    // FIX RC-9: 110s — backend has a 90s Ollama timeout giving 20s margin
+    const timeoutId = setTimeout(
+      () => abortControllerRef.current?.abort(),
+      UPLOAD_TIMEOUT_MS
+    );
 
     try {
       const liveRes = await fetch(`${API_BASE}/voice/live`, {
@@ -393,52 +491,61 @@ export default function VoicePage() {
         signal: abortControllerRef.current.signal,
       });
       clearTimeout(timeoutId);
-      
+
       if (isCancelledRef.current) return;
 
-      if (!liveRes.ok) throw new Error(`Live voice request failed with status ${liveRes.status}`);
+      if (!liveRes.ok) throw new Error(`Live voice request failed: HTTP ${liveRes.status}`);
       const data = await liveRes.json();
-      
+
       if (activeSessionId !== sessionIdRef.current) {
-         console.log("[PIPELINE] Discarding response from an old session.");
-         return;
+        CP('SESSION_STALE', 'Discarding response from an expired session.');
+        return;
       }
-      
+
+      // Preserve transcript even on partial failures (RC-7 fix in backend)
       if (data.transcription) {
         setLastTranscript(data.transcription);
       }
       if (data.response) {
         setTaraResponse(data.response);
       }
-      
-      // Only speak if transcription was not empty (prevents loops on silence)
+
       if (data.transcription && data.transcription.trim().length > 0) {
-          speakText(data.response || "No response", data.audio_url);
+        // Speak even if audio_url is empty — browser TTS fallback handles it
+        speakText(data.response || 'No response', data.audio_url || '');
       } else {
-          // If empty transcription, just go back to listening
-          setAiState('completed');
-          setTimeout(startRecording, 500);
+        CP('RETURN_TO_IDLE', 'Empty transcription — restarting listener.');
+        setAiState('completed');
+        setTimeout(startRecording, 500);
       }
-      
+
     } catch (err: any) {
       clearTimeout(timeoutId);
       if (err.name === 'AbortError') {
-        console.log('[PIPELINE] Request was aborted or timed out.');
+        CP('UPLOAD_TIMEOUT', `Aborted after ${UPLOAD_TIMEOUT_MS / 1000}s.`);
         if (!isCancelledRef.current) {
-           setAiState('error');
-           setTimeout(() => setAiState('idle'), 2000);
+          setAiState('error');
+          setTimeout(() => {
+            CP('RETURN_TO_IDLE', 'Timeout error — resetting to idle.');
+            setAiState('idle');
+          }, 2000);
         }
         return;
       }
-      console.error('[STEP 10 ERROR] Audio upload failed:', err);
+      console.error('[PIPELINE ERROR] Audio upload failed:', err);
       if (!isCancelledRef.current) {
         setAiState('error');
-        setTimeout(() => setAiState('idle'), 2000);
+        setTimeout(() => {
+          CP('RETURN_TO_IDLE', 'Upload error — resetting to idle.');
+          setAiState('idle');
+        }, 2000);
       }
     }
   };
 
+  // ─── MANUAL MIC BUTTON ────────────────────────────────────────────────────
   const handleStartStop = () => {
+    // Unlock AudioContext on first user gesture (browser autoplay policy)
     if (audioRef.current) {
       audioRef.current.play().then(() => audioRef.current?.pause()).catch(() => {});
     }
@@ -447,12 +554,14 @@ export default function VoicePage() {
       isCancelledRef.current = true;
       if (abortControllerRef.current) abortControllerRef.current.abort();
       stopRecording();
-      setAiState('idle'); // Manual stop goes back to idle (wake word mode)
+      CP('RETURN_TO_IDLE', 'User manually stopped recording.');
+      setAiState('idle');
     } else {
       startRecording();
     }
   };
 
+  // ─── UI HELPERS ───────────────────────────────────────────────────────────
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -467,6 +576,8 @@ export default function VoicePage() {
         return 'TARA is decoding context...';
       case 'speaking':
         return 'TARA is speaking...';
+      case 'error':
+        return 'Something went wrong — retrying...';
       case 'idle':
       default:
         return 'Wake Word Standby (Say "Hey TARA")';
@@ -487,6 +598,15 @@ export default function VoicePage() {
 
   return (
     <div className="flex-1 flex flex-col items-center justify-between p-8 select-none text-text-primary overflow-hidden">
+
+      {/* Mic permission / terminal error banner */}
+      {micError && (
+        <div className="w-full max-w-lg mb-2 flex items-center gap-2.5 bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold px-4 py-3 rounded-xl">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          {micError}
+        </div>
+      )}
+
       {/* Telemetry Status Grid */}
       <div className="w-full max-w-lg flex justify-between items-center bg-bg-surface/30 border border-border-color p-4 rounded-2xl backdrop-blur-md">
         <div className="flex items-center gap-2.5">
@@ -561,7 +681,6 @@ export default function VoicePage() {
               const barDuration = 0.7 + ((i * 3) % 7) * 0.1;
               const isListening = aiState === 'listening';
               const isSpeaking = aiState === 'speaking';
-
               return (
                 <div
                   key={i}
@@ -582,7 +701,7 @@ export default function VoicePage() {
           ) : (
             <div className="text-[11px] text-text-muted italic flex items-center gap-2 font-bold tracking-wider uppercase">
               <Ear className="w-4 h-4 text-accent animate-pulse" />
-              Say "Hey TARA" or tap to engage
+              Say &quot;Hey TARA&quot; or tap to engage
             </div>
           )}
         </div>
@@ -594,7 +713,7 @@ export default function VoicePage() {
           {lastTranscript && (
             <div className="space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-accent">You (Vocal Input)</span>
-              <p className="text-sm text-text-primary leading-relaxed font-semibold italic">"{lastTranscript}"</p>
+              <p className="text-sm text-text-primary leading-relaxed font-semibold italic">&quot;{lastTranscript}&quot;</p>
             </div>
           )}
           {taraResponse && (

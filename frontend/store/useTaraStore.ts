@@ -69,6 +69,24 @@ interface TaraState {
   activeModel: string | null;
   availableModels: string[];
 
+  // Live Info / Weather State
+  weatherSummary: {
+    time: string;
+    date: string;
+    day: string;
+    weather: {
+      city?: string;
+      temperature_c?: number;
+      feels_like_c?: number;
+      condition?: string;
+      humidity_pct?: number;
+      wind_kph?: number;
+      error?: string;
+    } | null;
+    weather_text: string;
+    loaded: boolean;
+  };
+
   // Actions
   hydrateStore: () => Promise<void>;
   setActiveView: (view: 'dashboard' | 'chat' | 'voice' | 'memory' | 'tasks' | 'reminders' | 'automation' | 'plugins' | 'settings' | 'profile' | 'history') => void;
@@ -134,6 +152,9 @@ interface TaraState {
   markNotificationAsRead: (id: string) => void;
   clearNotifications: () => void;
 
+  // Live Info Actions
+  fetchWeatherSummary: () => Promise<void>;
+
 }
 
 
@@ -182,6 +203,15 @@ export const useTaraStore = create<TaraState>((set, get) => ({
   documentsList: [],
   agentLogs: [],
   knowledgeGraphData: { nodes: [], edges: [] },
+
+  weatherSummary: {
+    time: '',
+    date: '',
+    day: '',
+    weather: null,
+    weather_text: 'Loading...',
+    loaded: false,
+  },
 
   setAiState: (aiState) => set({ aiState }),
 
@@ -279,6 +309,34 @@ export const useTaraStore = create<TaraState>((set, get) => ({
 
     } catch (err) {
       console.error("FastAPI SQLite backend offline or connection failed. Using mock sandbox values.", err);
+    }
+  },
+
+
+  // Live Info: Fetch real-time weather summary from backend
+  fetchWeatherSummary: async () => {
+    try {
+      const res = await fetch(`${API_BASE}/live-info/summary`, {
+        headers: { 'X-TARA-TOKEN': process.env.NEXT_PUBLIC_API_TOKEN || 'tara-local-dev-token' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        set({
+          weatherSummary: {
+            time: data.time || '',
+            date: data.date || '',
+            day: data.day || '',
+            weather: data.weather || null,
+            weather_text: data.weather_text || '',
+            loaded: true,
+          }
+        });
+      }
+    } catch (err) {
+      console.error('[LIVE INFO] Weather fetch failed:', err);
+      set((state) => ({
+        weatherSummary: { ...state.weatherSummary, loaded: true }
+      }));
     }
   },
 
@@ -1199,6 +1257,11 @@ export const useTaraStore = create<TaraState>((set, get) => ({
 
         
         if (data.type === "wakeword_detected") {
+          // FIX RC-3 (Priority 3): Do NOT set aiState:'listening' here.
+          // The backend wake-word source is a simulated stub — it does NOT start
+          // MediaRecorder or getUserMedia.  Setting 'listening' here creates a
+          // phantom state where the UI shows "listening" but no audio is captured.
+          // VoicePage.tsx is the sole authority for starting real recording.
           const newNotif = {
             id: `not-${Date.now()}`,
             title: "Wake Word Detected",
@@ -1209,7 +1272,7 @@ export const useTaraStore = create<TaraState>((set, get) => ({
           set((state) => ({
             notifications: [newNotif, ...state.notifications],
             activeView: 'voice',
-            aiState: 'listening'
+            // aiState intentionally NOT set here — VoicePage handles this
           }));
           if ('Notification' in window) {
             if (Notification.permission === 'granted') {

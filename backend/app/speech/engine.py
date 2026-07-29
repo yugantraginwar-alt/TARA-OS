@@ -25,6 +25,9 @@ class VoiceState(str, Enum):
 class VoiceEngine:
     """Core orchestrator for voice sessions.
     Manages providers, session lifecycle, and broadcasts state via WebSocket.
+
+    FIX RC-1: Providers are NO LONGER torn down when sessions become empty.
+    They stay warm across turns.  Shutdown only happens on app termination.
     """
 
     def __init__(self) -> None:
@@ -32,13 +35,18 @@ class VoiceEngine:
         self._stt_provider = FasterWhisperSTTProvider()
         self._tts_provider = KokoroTTSProvider()
         self._initialized = False
+        # Lock so concurrent start_session calls don't double-initialize
+        self._init_lock = asyncio.Lock()
 
     async def _initialize_providers(self) -> None:
-        if not self._initialized:
-            await self._stt_provider.initialize()
-            await self._tts_provider.initialize()
-            self._initialized = True
-            logger.info("VoiceEngine providers initialized.")
+        """Initialize providers exactly once.  Idempotent and concurrency-safe."""
+        async with self._init_lock:
+            if not self._initialized:
+                logger.info("[PIPELINE] Initializing VoiceEngine providers (first run only).")
+                await self._stt_provider.initialize()
+                await self._tts_provider.initialize()
+                self._initialized = True
+                logger.info("[PIPELINE] VoiceEngine providers initialized and warm.")
 
     async def start_session(self) -> str:
         await self._initialize_providers()
@@ -48,25 +56,28 @@ class VoiceEngine:
             "last_error": None,
         }
         await self._broadcast_state(session_id, VoiceState.IDLE)
-        logger.info(f"Voice session started: {session_id}")
+        logger.info(f"[PIPELINE] Voice session started: {session_id}")
         return session_id
 
     async def stop_session(self, session_id: str) -> None:
         if session_id not in self._sessions:
-            raise ValueError("Invalid session id")
-        # Broadcast completed state before removing session to avoid KeyError
+            # Session may have already been cleaned — log and return gracefully
+            logger.warning(f"[PIPELINE] stop_session called for unknown session: {session_id}")
+            return
+        # Broadcast completed state before removing session
         await self._broadcast_state(session_id, VoiceState.COMPLETED)
-        # Remove session after broadcasting
         del self._sessions[session_id]
-        logger.info(f"Voice session stopped: {session_id}")
-        if not self._sessions:
-            await self.shutdown()
+        logger.info(f"[PIPELINE] Voice session stopped: {session_id}")
+        # FIX RC-1: Do NOT call self.shutdown() here.
+        # Providers remain warm so the next turn starts immediately without reloading Whisper.
 
     async def shutdown(self) -> None:
+        """Called only on app termination — not on every turn end."""
+        logger.info("[PIPELINE] VoiceEngine shutdown initiated (app termination).")
         await self._stt_provider.shutdown()
         await self._tts_provider.shutdown()
         self._initialized = False
-        logger.info("VoiceEngine providers shut down.")
+        logger.info("[PIPELINE] VoiceEngine providers shut down cleanly.")
 
     async def transcribe(self, session_id: str, audio_file) -> str:
         self._ensure_session(session_id)
@@ -96,13 +107,15 @@ class VoiceEngine:
 
     def _ensure_session(self, session_id: str) -> None:
         if session_id not in self._sessions:
+            # Auto-create a session if it was somehow missing (belt-and-suspenders)
             self._sessions[session_id] = {
                 "state": VoiceState.IDLE,
                 "last_error": None,
             }
 
-
     async def _set_state(self, session_id: str, state: VoiceState, extra: Optional[Dict[str, Any]] = None) -> None:
+        if session_id not in self._sessions:
+            return
         self._sessions[session_id]["state"] = state
         payload = {
             "event": "voice_state",
@@ -111,11 +124,15 @@ class VoiceEngine:
         }
         if extra:
             payload.update(extra)
-        await manager.broadcast(payload)
-        logger.debug(f"Voice session {session_id} state updated to {state.value}")
+        try:
+            await manager.broadcast(payload)
+        except Exception as e:
+            logger.warning(f"[PIPELINE] WebSocket broadcast failed (non-fatal): {e}")
+        logger.debug(f"[PIPELINE] Voice session {session_id} → {state.value}")
 
     async def _broadcast_state(self, session_id: str, state: VoiceState) -> None:
         await self._set_state(session_id, state)
+
 
 # Singleton instance used by FastAPI routes
 voice_engine = VoiceEngine()

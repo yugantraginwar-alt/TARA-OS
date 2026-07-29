@@ -17,7 +17,7 @@ if sys.platform == "win32":
     import asyncio
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-from app.routers import health, chat, voice, memory, tasks, reminders, websocket, profile, history, automation, wakeword, advanced_ai
+from app.routers import health, chat, voice, memory, tasks, reminders, websocket, profile, history, automation, wakeword, advanced_ai, live_info
 from app.services.scheduler import scheduler_service
 from app.services.wake_word_service import wakeword_service
 
@@ -152,6 +152,7 @@ app.include_router(history.router)
 app.include_router(automation.router)
 app.include_router(wakeword.router)
 app.include_router(advanced_ai.router)
+app.include_router(live_info.router)
 
 
 @app.on_event("startup")

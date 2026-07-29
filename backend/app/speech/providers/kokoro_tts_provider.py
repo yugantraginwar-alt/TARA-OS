@@ -1,5 +1,7 @@
 import os
+import time
 import uuid
+import asyncio
 from loguru import logger
 from fastapi import UploadFile
 
@@ -7,60 +9,84 @@ from .base import BaseProvider
 
 
 class KokoroTTSProvider(BaseProvider):
-    """Offline TTS provider using Kokoro (simulated).
-    In a real implementation this would interface with the Kokoro engine; here we generate a mock URL.
+    """TTS provider that uses gTTS (Google TTS) with:
+
+    FIX RC-5:
+    - Full try/except around the gTTS network call.
+    - On any failure, returns "" (empty URL) so the frontend's own
+      browser SpeechSynthesis fallback fires instead of a silent 500.
+    - The synchronous gTTS call is offloaded to asyncio.to_thread()
+      so it never blocks the event loop (companion to RC-2 fix).
+
+    Named 'Kokoro' for historical compatibility; the actual engine is
+    gTTS until a real offline Kokoro integration is added.
     """
 
     def __init__(self) -> None:
         self._voice_name: str = os.getenv("KOKORO_VOICE_NAME", "tara_female")
-        # In a full implementation we would load model files here.
 
     @property
     def name(self) -> str:
-        return "KokoroTTS"
+        return "gTTS"
 
     async def initialize(self) -> None:
-        # Simulate initialization delay/log.
-        logger.info(f"Initializing Kokoro TTS provider with voice '{self._voice_name}'.")
-        # No real model to load.
+        logger.info(f"[TTS] gTTS provider initialized (voice profile: '{self._voice_name}').")
 
     async def shutdown(self) -> None:
-        logger.info("Kokoro TTS provider shutdown.")
-        # No resources to release.
+        logger.info("[TTS] gTTS provider shutdown (no resources to release).")
 
     async def process(self, text: str) -> str:
-        """Generate audio URL using Google TTS for high reliability and native Hindi female voice.
+        """Generate audio and return the URL path, or '' on any failure.
+
+        Returns '' on failure so the caller can still surface the text response
+        to the user via browser TTS — the turn is never silently dropped.
         """
+        logger.info(f"[TTS_STARTED] Generating audio for: '{text[:60]}'")
+
         import re
-        import uuid
-        from gtts import gTTS
-        
-        # Check for Devanagari characters to detect Hindi
-        has_hindi = bool(re.search(r'[\u0900-\u097F]', text))
-        lang = 'hi' if has_hindi else 'en'
-        
-        # Generate audio using Google TTS
-        tts = gTTS(text=text, lang=lang, slow=False)
-        
+        has_hindi = bool(re.search(r"[\u0900-\u097F]", text))
+        lang = "hi" if has_hindi else "en"
+
         audio_id = uuid.uuid4().hex
         filename = f"gtts_{audio_id}.mp3"
         os.makedirs("static/audio", exist_ok=True)
         filepath = f"static/audio/{filename}"
-        
-        # Save to mp3 file
-        tts.save(filepath)
 
-        # Cleanup old temporary audio files (older than 10 minutes)
-        import time
+        def _gtts_save():
+            """Runs in worker thread — safe to block here."""
+            from gtts import gTTS
+            tts = gTTS(text=text, lang=lang, slow=False)
+            tts.save(filepath)
+
         try:
-            for f in os.listdir("static/audio"):
-                f_path = os.path.join("static/audio", f)
-                if (f.startswith("kokoro_") or f.startswith("gtts_")) and (f.endswith(".wav") or f.endswith(".mp3")):
-                    if time.time() - os.path.getmtime(f_path) > 600:
-                        os.remove(f_path)
-        except Exception as e:
-            logger.warning(f"Failed to cleanup old audio files: {e}")
+            t0 = time.time()
+            # FIX RC-2 pattern: offload synchronous network+disk call to a thread
+            await asyncio.to_thread(_gtts_save)
+            elapsed = time.time() - t0
+            logger.info(f"[AUDIO_GENERATED] gTTS saved to '{filepath}' in {elapsed:.2f}s.")
 
-        url = f"/static/audio/{filename}"
-        logger.info(f"gTTS generated URL: {url} for text: {text[:30]}")
-        return url
+            # Cleanup old temp audio files (non-fatal)
+            try:
+                for f in os.listdir("static/audio"):
+                    f_path = os.path.join("static/audio", f)
+                    if (f.startswith("gtts_") or f.startswith("kokoro_")) and (
+                        f.endswith(".wav") or f.endswith(".mp3")
+                    ):
+                        if time.time() - os.path.getmtime(f_path) > 600:
+                            os.remove(f_path)
+            except Exception as e:
+                logger.warning(f"[TTS] Audio cleanup failed (non-fatal): {e}")
+
+            url = f"/static/audio/{filename}"
+            logger.info(f"[TTS] Audio URL: {url}")
+            return url
+
+        except Exception as exc:
+            # FIX RC-5: Do NOT raise — return empty string so pipeline degrades gracefully.
+            # The frontend's playBackendAudio() handles missing url by falling back to
+            # browser SpeechSynthesis.
+            logger.error(
+                f"[TTS] gTTS failed (network/rate-limit?): {exc}. "
+                "Returning empty URL — browser TTS fallback will activate."
+            )
+            return ""

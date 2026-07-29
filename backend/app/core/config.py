@@ -29,7 +29,14 @@ class Settings:
     OLLAMA_TOP_K: int = int(os.getenv("OLLAMA_TOP_K", "40"))
     OLLAMA_MAX_TOKENS: int = int(os.getenv("OLLAMA_MAX_TOKENS", "2048"))
     OLLAMA_CONTEXT_WINDOW: int = int(os.getenv("OLLAMA_CONTEXT_WINDOW", "8192"))
-    OLLAMA_TIMEOUT: float = float(os.getenv("OLLAMA_TIMEOUT", "120.0"))
+    OLLAMA_TIMEOUT: float = float(os.getenv("OLLAMA_TIMEOUT", "90.0"))  # FIX RC-9: was 120.0; frontend is 110s → margin of 20s
+
+    # Weather Location (used by live_info_service for real-time weather)
+    # Override in .env to set your city. Lat/lon are auto-resolved via geocoding if only city is set.
+    WEATHER_CITY: str = os.getenv("WEATHER_CITY", "Delhi")
+    WEATHER_CITY_NAME: str = os.getenv("WEATHER_CITY_NAME", "Delhi")  # alias used by live_info_service
+    WEATHER_LAT: float = float(os.getenv("WEATHER_LAT", "0"))   # 0 triggers geocoding fallback
+    WEATHER_LON: float = float(os.getenv("WEATHER_LON", "0"))   # 0 triggers geocoding fallback
 
 
 settings = Settings()

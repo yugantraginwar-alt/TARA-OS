@@ -8,7 +8,12 @@ import {
   Activity, 
   Cpu, 
   Sparkles,
-  FolderKanban
+  FolderKanban,
+  CloudSun,
+  Wind,
+  Droplets,
+  Thermometer,
+  WifiOff
 } from 'lucide-react';
 
 export default function DashboardPage() {
@@ -17,6 +22,8 @@ export default function DashboardPage() {
     reminders, 
     memories, 
     aiState,
+    weatherSummary,
+    fetchWeatherSummary,
     setActiveView, 
     setAiState
   } = useTaraStore();
@@ -41,6 +48,13 @@ export default function DashboardPage() {
 
     return () => clearInterval(telemetryTimer);
   }, []);
+
+  // Fetch live weather on mount, refresh every 10 minutes
+  useEffect(() => {
+    fetchWeatherSummary();
+    const weatherTimer = setInterval(fetchWeatherSummary, 10 * 60 * 1000);
+    return () => clearInterval(weatherTimer);
+  }, [fetchWeatherSummary]);
 
   const activeTasks = tasks.filter(t => t.status !== 'completed');
   const pendingReminders = reminders.filter(r => !r.completed);
@@ -178,14 +192,51 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Right Side: Greeting sections and action buttons */}
+        {/* Right Side: Live Weather + action buttons */}
         <div className="space-y-4">
-          {/* Greeting Box */}
+          {/* Live Weather Widget */}
           <div className="glass-panel p-5 rounded-2xl border border-border-color space-y-3">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-text-secondary block border-b border-border-color/60 pb-2">AI Greeting Readout</span>
-            <p className="text-sm font-semibold leading-relaxed text-text-primary italic">
-              &ldquo;Welcome back, Alexander. Mai ready hoon. Aaj kya tasks automate karein ya code pipeline deploy karein?&rdquo;
-            </p>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-text-secondary block border-b border-border-color/60 pb-2 flex items-center gap-1.5">
+              <CloudSun className="w-3.5 h-3.5 text-accent" />
+              Live Weather Feed
+            </span>
+
+            {!weatherSummary.loaded ? (
+              <div className="flex items-center gap-2 text-xs text-text-muted animate-pulse py-2">
+                <span className="w-2 h-2 rounded-full bg-accent animate-ping" />
+                Fetching atmospheric data...
+              </div>
+            ) : weatherSummary.weather?.error || !weatherSummary.weather ? (
+              <div className="flex items-center gap-2 text-xs text-text-muted py-2">
+                <WifiOff className="w-4 h-4 text-red-400" />
+                <span>No live access. Check network.</span>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {/* City + Condition */}
+                <div className="flex justify-between items-start">
+                  <div>
+                    <p className="text-sm font-bold text-text-primary">{weatherSummary.weather.city}</p>
+                    <p className="text-[10px] text-text-secondary capitalize">{weatherSummary.weather.condition}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-2xl font-bold font-display text-accent">{weatherSummary.weather.temperature_c}°C</p>
+                    <p className="text-[10px] text-text-muted">Feels {weatherSummary.weather.feels_like_c}°C</p>
+                  </div>
+                </div>
+                {/* Stats Row */}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="flex items-center gap-1.5 text-[10px] text-text-secondary">
+                    <Droplets className="w-3 h-3 text-cyan-400" />
+                    <span>{weatherSummary.weather.humidity_pct}% Humidity</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-text-secondary">
+                    <Wind className="w-3 h-3 text-accent" />
+                    <span>{weatherSummary.weather.wind_kph} km/h Wind</span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Task Pipeline Metrics summary */}

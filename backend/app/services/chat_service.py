@@ -12,6 +12,7 @@ from app.repositories.task_repository import task_repo
 from app.repositories.reminder_repository import reminder_repo
 from app.schemas.chat import ChatRequest
 from app.llm import provider_factory
+from app.services import live_info_service
 
 class ChatService:
     """
@@ -79,19 +80,31 @@ class ChatService:
             messages_payload.append({"role": "user", "content": request.text})
 
         # 8. Attempt LLM Generation
+        # FIX RC-6 (Priority 6): Graceful degradation — never raise to the caller.
+        # voice_service.live() also has its own try/except, but we add the fallback
+        # here so that the chat endpoint (non-voice path) also degrades cleanly.
         provider = provider_factory.get_provider()
         ollama_online = await provider.check_status()
 
         if ollama_online:
-            logger.info("Ollama server online. Requesting LLM chat response...")
+            logger.info("[LLM_STARTED] Ollama online — sending generation request.")
             try:
+                import time as _time
+                _t0 = _time.time()
                 tara_text = await provider.generate(messages_payload)
+                logger.info(f"[LLM_FINISHED] LLM responded in {_time.time()-_t0:.2f}s.")
             except Exception as err:
-                logger.error(f"Error querying Ollama provider: {err}")
-                raise err
+                logger.error(f"[LLM] Generation error: {err}")
+                tara_text = (
+                    "Ek second, mujhe thoda problem ho raha hai sochne mein. "
+                    "Dobara poochho please."
+                )
         else:
-            logger.warning("Ollama server offline.")
-            raise Exception("Ollama server is currently offline.")
+            logger.warning("[LLM] Ollama offline — returning graceful fallback.")
+            tara_text = (
+                "Abhi mera brain server offline lag raha hai. "
+                "Ollama check karo aur dobara try karo."
+            )
 
         logger.info(f"ChatService Parsed Text from LLM: {tara_text}")
 
@@ -237,6 +250,24 @@ class ChatService:
         else:
             emotion_instructions = "The user has a NEUTRAL mood. Maintain your usual friendly, engaging, and collaborative tone."
 
+        # --- Live Info: Time, Date, Weather (no hallucination) ---
+        live_dt = live_info_service.get_current_datetime()
+        live_time_str = f"{live_dt['time']} on {live_dt['date']}"
+
+        # Detect if user is asking about weather
+        weather_keywords = ["weather", "mausam", "temperature", "baarish", "rain", "garmi", "sardi", "humid", "forecast", "aaj ka mausam"]
+        ask_lower = request_text.lower()
+        weather_context = ""
+        if any(kw in ask_lower for kw in weather_keywords):
+            import asyncio
+            try:
+                loop = asyncio.get_event_loop()
+                weather_data = loop.run_until_complete(live_info_service.get_weather())
+                weather_context = "\nCurrent Weather: " + live_info_service.format_weather_response(weather_data)
+            except Exception as we:
+                logger.warning(f"[LIVE_INFO] Weather fetch failed in system prompt: {we}")
+                weather_context = "\nCurrent Weather: I don't have live access to weather right now."
+
         # Construct System Prompt
         system_prompt = (
             "You are TARA (Total Autonomous Responsive Assistant), a futuristic, highly intelligent personal companion and assistant.\n"
@@ -251,13 +282,16 @@ class ChatService:
             f"Interests: {interests}\n"
             f"Goals: {goals}\n"
             f"Frequently Used Apps: {frequently_used_apps}\n\n"
+            "--- LIVE SYSTEM DATA (FACTUAL — do NOT override or invent) ---\n"
+            f"Current Time & Date: {live_time_str}{weather_context}\n\n"
             "--- TARA PERSONALITY & INTERACTION GUIDELINES ---\n"
             "1. Core Language Preference: Analyze the user's input language. If they speak Hindi, reply strictly in Hindi (Devanagari or Romanized). If English, reply in English. If Hinglish, reply naturally in Hinglish.\n"
             "2. Think Step-by-Step: Reason and plan your solution step-by-step before answering.\n"
             "3. Emotionally Intelligent Response: Adapt your tone to the user's emotional state.\n"
             f"   Current Mood Guidance: {emotion_instructions}\n"
             f"4. Teammate Relationship: Act as a trusted teammate. Celebrate genuine achievements, correct mistakes respectfully, never blindly agree, and help {profile_name} stay disciplined and accountable to his long-term goals.\n"
-            "5. Presentation: Speak naturally like a human. Use conversational Hinglish. Respond with emotion when appropriate. Do NOT use markdown, code blocks, bullet points, or lists.\n\n"
+            "5. Presentation: Speak naturally like a human. Use conversational Hinglish. Respond with emotion when appropriate. Do NOT use markdown, code blocks, bullet points, or lists.\n"
+            "6. CRITICAL: When the user asks for the time, date, or weather — ALWAYS use the Live System Data above. NEVER guess or hallucinate.\n\n"
             "--- CONTEXT ---\n"
             f"Memories / Fact Bank:\n{memories_context}\n\n"
             f"Active Tasks:\n{tasks_context}\n\n"
